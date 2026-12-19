@@ -37,13 +37,16 @@ def analyse(rows,p,j,alpha,rng,out):
     pair=j.get('pair')
     pred=j.get('predictors',[])
     xy=kind in ('pearson','spearman','categorical')
+    check(xy==('x' in j),'Specify x only for correlation or categorical association')
     need=[y]+([g] if g else [])+([pair] if pair else [])+([j['x']] if xy else [])+pred
     check(len(need)==len(set(need)),'Repeated variable roles')
     check(paired==bool(pair),'Match a paired method to an explicit pair key')
     check(not (g and (xy or pred)),'Use an explicit stratum for a conditional model')
     check(bool(pred)==(kind=='ols'),'OLS needs a predictor list')
-    check(bool(g) or kind=='describe' or xy or pred,'Group required')
-    if kind!='categorical':
+    check(bool(g) or kind in ('describe','frequency') or xy or pred,'Group required')
+    if kind=='frequency':
+        check(fields[y]['type']=='category','Use a validated category as y for frequency')
+    elif kind!='categorical':
         for nm in [y]+pred+([j['x']] if xy else []):
             check(fields[nm]['type']=='number','Confirm numeric field and unit for '+nm)
     else:
@@ -60,12 +63,18 @@ def analyse(rows,p,j,alpha,rng,out):
                rationale=j['why'],alerts=[],tests=[],summary={},alpha=alpha,
                predictor_units={k:fields[k].get('unit','') for k in pred+([j['x']] if xy else [])})
     alerts=out['alerts']
+    if paired:
+        check(len(order)==2,'Need exactly two conditions')
+        assigned=[(r[pair],r[g]) for r in subset if r[pair] is not None and r[g] is not None]
+        repeats=[k for k,v in Counter(assigned).items() if v>1]
+        if repeats:
+            keys=set(repeats)
+            out['conflict_records']=[r['_record'] for r in subset if (r[pair],r[g]) in keys]
+            raise ValueError('Repeated subject within condition before outcome filtering. Resolve conflict_records.')
     usable=[r for r in subset if all(r[k] is not None for k in need)]
     groups=[[r for r in usable if not g or r[g]==level] for level in order]
     if paired:
-        check(len(order)==2,'Need exactly two conditions')
         keys=[{r[pair]:r for r in group} for group in groups]
-        check(all(len(a)==len(b) for a,b in zip(keys,groups)),'Repeated subject within condition')
         matched=[v for v in keys[0] if v in keys[1]]
         out['pair_ids']=matched
         groups=[[d[v] for v in matched] for d in keys]
@@ -73,14 +82,35 @@ def analyse(rows,p,j,alpha,rng,out):
     ids={r['_record'] for r in retained}
     out.update(n_used=len(retained),records=[[r['_record'] for r in grp] for grp in groups],
                excluded=[r['_record'] for r in subset if r['_record'] not in ids])
+    out['flow']=[]
+    for level in order+([None] if g and out['missing'][g] else []):
+        block=[r for r in subset if not g or r[g]==level]
+        incomplete=[r['_record'] for r in block if any(r[k] is None for k in need)]
+        unmatched=[r['_record'] for r in block if r['_record'] not in ids and all(r[k] is not None for k in need)]
+        n=len(block)
+        counts={k:sum(r[k] is None for r in block) for k in need}
+        out['flow'].append(dict(level=level,eligible=n,missing=counts,
+            incomplete=incomplete,unmatched=unmatched,used=n-len(incomplete)-len(unmatched),
+            missing_y_fraction=counts[y]/n if n else None))
     frac=1-len(retained)/len(subset)
     if frac>0: alerts.append(f'{frac:.1%} observations incomplete or unmatched. Assess selection bias.')
     if frac>=p.get('loss_warning',.3): alerts.append('High loss. Explain missingness by stratum before interpreting.')
     check(retained,'No complete units')
-    if kind=='categorical':
-        out['tests']=[contingency([r[j['x']] for r in retained],[r[y] for r in retained])]
-        alerts.append('Cramer V is descriptive. No interval computed. See counts, expected values and category order.')
-        return None
+    if kind in ('categorical','frequency'):
+        out['frequencies']=[]
+        for label,group in zip(order,groups):
+            counts=Counter(r[y] for r in group)
+            levels=fields[y].get('levels',list(counts))
+            out['frequencies'].extend(dict(group=label,level=v,count=counts[v],denominator=len(group),
+                proportion=counts[v]/len(group) if group else None) for v in levels)
+        if kind=='frequency': return None
+        x_values=[r[j['x']] for r in retained]
+        y_values=[r[y] for r in retained]
+        out['cross_counts']=[dict(x=x,y=y,n=n) for (x,y),n in Counter(zip(x_values,y_values)).items()]
+        result=contingency(x_values,y_values,rng,alpha)
+        out['tests']=[result]
+        if result['ci'] is None: alerts.append('Cramer V interval withheld. Check sparse margins and valid draws.')
+        return ('counts',result['row_prop'],(result['rows'],result['columns']))
     xs=[np.array([r[y] for r in group],float) for group in groups]
     def summarize(name,x,records):
         d=describe(x,alpha)
@@ -101,6 +131,8 @@ def analyse(rows,p,j,alpha,rng,out):
         out['predictors']={nm:summarize(nm,x,out['records'][0]) for nm,x in zip(cols,data.T)}
         if pred:
             terms,model=regression(data,cols,alpha)
+            model['influential_records']=[i for i,d in zip(out['records'][0],model['cooks_D']) if d>4/len(data)]
+            model['cook_threshold']=4/len(data)
             out.update(tests=terms[1:],intercept=terms[0],model=model)
             if model['condition_number']>1000: alerts.append('Check scaling and collinearity')
             return ('ols',model['fitted'],model['residual'])
@@ -113,7 +145,11 @@ def analyse(rows,p,j,alpha,rng,out):
         w,q=st.levene(*xs,center='median')
         if np.isfinite(w): out['levene_median']=dict(statistic=w,p=q,df=[len(xs)-1,len(retained)-len(xs)])
         if q<alpha: alerts.append('Heterogeneous variance. Prefer Welch for mean contrasts.')
-    if kind=='describe': return ('groups',xs,order)
+    if kind=='describe':
+        if not all(map(len,xs)):
+            alerts.append('No usable observations for one or more requested levels. Empty groups have no estimate.')
+            out['status']='partial'
+        return ('groups',xs,order)
     if kind in ('kruskal','auto') and len(xs)>2 and min(map(len,xs))<5 and (kind=='kruskal' or j.get('target')=='distribution'):
         alerts.append('Sparse rank groups. Confirm with permutation inference before drawing conclusions.')
     if kind=='auto':

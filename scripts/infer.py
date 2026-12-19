@@ -88,6 +88,11 @@ def contrast(a,b,kind,alpha,rng):
         if kind=='student':
             se=pooled*math.sqrt(1/len(a)+1/len(b))
             df=f
+    def standardized(x,y):
+        den=(x-y).std(ddof=1) if paired else math.sqrt(((len(x)-1)*x.var(ddof=1)+(len(y)-1)*y.var(ddof=1))/f)
+        return (x.mean()-y.mean())/den if den else np.nan
+    extra['standardized']=dict(measure='Cohen dz' if paired else 'Cohen d (pooled SD)',
+        estimate=extra['cohen_dz' if paired else 'cohen_d'],**boot([a,b],standardized,rng,alpha,paired))
     t=m/se
     return dict(test=kind,statistic=t,p=2*st.t.sf(abs(t),df),df=df,estimate=m,se=se,
                 measure='mean difference',ci=tci(m,se,df,alpha),ci_method='two-sided t',**extra)
@@ -104,7 +109,17 @@ def omnibus(xs,kind,alpha,rng):
     check(all(np.ptp(x)>0 for x in xs),'Constant group, omnibus test withheld')
     if kind=='kruskal':
         H,p=st.kruskal(*xs)
-        return dict(test='kruskal',statistic=H,p=p,df=k-1,measure='rank epsilon squared (H/(N-1))',
+        extra={}
+        if min(n)<10:
+            ranks=st.rankdata(np.concatenate(xs))
+            starts=np.r_[0,n.cumsum()[:-1]]
+            def criterion(v):
+                return (np.add.reduceat(v,starts)**2/n).sum()
+            observed=criterion(ranks)
+            B=9999
+            hits=sum(criterion(rng.permutation(ranks))>=observed-1e-10 for _ in range(B))
+            extra=dict(permutation_p=(hits+1)/(B+1),permutations=B)
+        return dict(test='kruskal',statistic=H,p=p,df=k-1,measure='rank epsilon squared (H/(N-1))',**extra,
                     estimate=H/(sum(n)-1),**boot(xs,rank_eta,rng,alpha),
                     caution='Chi-square approximation may be poor with small groups')
     if kind=='anova':
@@ -147,7 +162,7 @@ def association(x,y,kind,alpha,rng):
     return dict(test=kind,statistic=r,df=len(x)-2 if kind=='pearson' else None,p=p,
                 measure=kind+' correlation',estimate=r,**ci)
 
-def contingency(x,y):
+def contingency(x,y,rng=None,alpha=.05):
     lx,ix=np.unique(x,return_inverse=True)
     ly,iy=np.unique(y,return_inverse=True)
     check(min(len(lx),len(ly))>=2,'Empty category margin')
@@ -155,13 +170,20 @@ def contingency(x,y):
     np.add.at(a,(ix,iy),1)
     chi,p,df,e=st.chi2_contingency(a,correction=False)
     info=dict(counts=a,expected=e,rows=lx.tolist(),columns=ly.tolist(),chi2=chi,
+              row_prop=a/a.sum(1)[:,None],column_prop=a/a.sum(0),
               cramers_v=math.sqrt(chi/a.sum()/(min(a.shape)-1)))
+    def cramers(i,j):
+        cells=np.bincount(i*a.shape[1]+j,minlength=a.size).reshape(a.shape)
+        expected=np.outer(cells.sum(1),cells.sum(0))/len(i)
+        if not expected.min(): return np.nan
+        return math.sqrt((((cells-expected)**2)/expected).sum()/len(i)/(min(a.shape)-1))
+    info.update(boot([ix,iy],cramers,rng if rng is not None else np.random.default_rng(0),alpha,True))
     if a.shape==(2,2):
         odds,prob=st.fisher_exact(a)
         return dict(test='fisher',statistic=odds if np.isfinite(odds) else None,p=prob,df=None,
-                    measure='Cramer V',estimate=info['cramers_v'],ci=None,**info)
+                    measure='Cramer V',estimate=info['cramers_v'],**info)
     check(e.min()>=1 and (e<5).mean()<=.2,'Sparse table, use conditional simulation')
-    return dict(test='chi2',statistic=chi,p=p,df=df,measure='Cramer V',estimate=info['cramers_v'],ci=None,**info)
+    return dict(test='chi2',statistic=chi,p=p,df=df,measure='Cramer V',estimate=info['cramers_v'],**info)
 
 def adjust(results,method):
     # Use all planned hypotheses for m, including unavailable contrasts.

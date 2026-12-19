@@ -1,4 +1,4 @@
-# Stat Evidence · 统计分析与结果解读
+# Stat Evidence 2.0 · 统计分析与结果解读
 
 Agentic Science Playground · `challenge-c0e1e220`
 
@@ -12,6 +12,7 @@ Agentic Science Playground · `challenge-c0e1e220`
 
 ```sh
 python -m pip install -r requirements.txt
+python -B scripts/selfcheck.py
 python -B scripts/run.py inspect examples/synthetic.csv examples/plan.json
 python -B scripts/run.py run examples/synthetic.csv examples/plan.json demo/run
 python -B scripts/verify.py demo/run
@@ -29,6 +30,9 @@ python -B scripts/verify.py demo/run demo/replay
 |---|---|---|
 | 原始值去向 | run/cells.csv、run/rows.csv、run/audit.json | 18 条，1 条同键完全重复，保留 17 条 |
 | 实际分母 | run/analysis.json 的 records 和 excluded | A、B 各有 5 个有效样本，C 的高读数保留 |
+| 缺失与排除 | run/flow.csv | A、B 各有 6 个候选样本，各有 1 个读数缺失或无效 |
+| 灵敏度 | run/analysis.json 的 scenarios | 仅在复算时排除第 18 条，重算三组秩检验与三项两两比较 |
+| 可编辑数值表 | run/effects.csv | 每项检验一行，含分组人数、效应单位、区间、校正族大小和 p 值 |
 | 方向与不确定性 | run/report.md、run/primary.png | A−B 为 3 mg/L，95% 区间约 [0.694, 5.306] |
 | 推断 | run/analysis.json 的首项 tests | Welch t=3，df=8，双侧 p≈0.01707 |
 | 可复跑性 | run/plan.json、run/source.json、run/code、run/manifest.json | 同环境复跑通过一致性检查 |
@@ -40,4 +44,8 @@ A 组均值为 10，B 组为 7。差值区间排除零，但包含 2 mg/L 这一
 
 先 inspect，按 [输入计划](examples/plan.json) 重建字段、键、分组、分析与假设族。核对 [调用规则](references/guide.md) 后运行。按实际交付格式重建 [字段绑定](examples/bindings.json)，在指定位置复核生成的文件。仅有汇总量、复杂抽样、混合模型或生存分析需另行写明适用方法。
 
-维护版本 1.0。变更规则时保留旧计划、来源定位和对照输出，先复跑示例核验分母与区间，再检查实际数据。公开问题请给出最小脱敏重现和依赖版本。
+## 复核结论是否依赖个别观测
+
+从 [自检](scripts/selfcheck.py) 的合成反例开始。两组各有 6 个读数，A 组含 100 这一极端值。全样本 A−B 均值差为 +9.8333。暂时去掉标记行后为 −5.5，方向与显著性判断都改变。2.0 会同时保存两套数值，主分析仍保留 100。查阅原始测量和采样设计后再解释差异。
+
+自检使用当前可写目录下的临时空间。包含一个应返回 partial 的重复配对反例，最后应显示 25 项通过。若正式工单只允许特定检验，按工单设置参数并限制最终字段。维护版本 2.0。变更规则时保留旧计划、来源定位和对照输出，先复跑示例核验分母与区间，再检查实际数据。公开问题请给出最小脱敏重现和依赖版本。

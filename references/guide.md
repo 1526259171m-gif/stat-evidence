@@ -34,7 +34,8 @@
 
 | method | 输入和目标 | 推断与限制 |
 |---|---|---|
-| describe | 数值 y，可选 group | n、样本方差和 SD、SE、线性插值分位数、未缩放 MAD、偏度、超额峰度、均值 t 区间。计数、比例及率要另按指定分母汇总。 |
+| describe | 数值 y，可选 group | n、样本方差和 SD、SE、线性插值分位数、未缩放 MAD、偏度、超额峰度、均值 t 区间。缺少有效数据的指定层级保留 n=0，标记部分完成。 |
+| frequency | 类别 y，可选 group | 按各组有效观测为分母，输出水平、频数和比例。字典 levels 中未观察到的水平保留零计数。若需全样本分母，需显式计入缺失。 |
 | auto | group，target 取 mean 或 distribution | 依据预设目标与组数选择 Welch 系列或秩检验。先看分布和采样设计，不能用正态性 p 值自动决定研究问题。 |
 | welch、student | 两独立组，前减后 | 均值差与双侧 t 区间。Welch 用各组方差和 Satterthwaite df。student 要有共同方差依据。附加描述性 Cohen d 用合并样本 SD，Hedges g 用近似小样本校正。区间对应原单位均值差。 |
 | paired、wilcoxon | 两水平长表，pair 指对象列 | 只取两侧完整的对象。paired 使用差值 SD、df=n−1、配对差和 dz。Wilcoxon 假定差值对称，删除零差求秩，附带秩二列相关和原始配对差中位数的重抽样区间。注意浮点差造成的伪秩，按测量精度先明确舍入。 |
@@ -43,7 +44,7 @@
 | kruskal | 三组及以上独立样本的分布 | 并列校正 H，df=k−1，秩效应量 H/(N−1)。小组样本不足时用保持组大小的置换核对。 |
 | pearson、spearman | x 与 y，同一行成对 | 前者线性相关与 Fisher z 近似区间，极端相关需核对是否确定性关系。后者考虑并列，n<30 时对绝对秩相关作 9999 次置换，p 加一修正。先检查散点和亚组混杂。 |
 | ols | predictors 为数值预测量列表 | 含截距。输出原尺度系数、HC3 标准误与近似 t 区间、经典标准误与区间、R²、训练 RMSE、残差、杠杆和 Cook 距离。检查残差图、线性、共线性、缺失与批次。HC3 不解决组内相关。分类预测量先固定参照并哑编码。 |
-| categorical | x、y 均为 category | 给出频数、期望、未校正 χ² 和 Cramér V。2×2 用 Fisher 双侧，另列 OR 统计量。其余稀疏表暂缓。V 未自动生成区间，必要时补充与目标匹配的比例差或条件 OR 区间。 |
+| categorical | x、y 均为 category | 保存频数、期望、行列比例、未校正 χ² 和 Cramér V。2×2 用 Fisher 双侧，另列 OR 统计量，若非有限值则留空。其余稀疏表暂缓推断，见 cross_counts。V 的区间按整行重抽样，边缘频数为零的重抽样无效。边界值和小样本可能严重偏倚。 |
 
 `posthoc:true` 为多组产生所有两两比较。均值用 Welch，秩用 Mann–Whitney，每个作业单独按 `post_adjust` 调整。主检验按 `family` 分族，默认 primary。回归斜率分别入族。`adjust` 和 `post_adjust` 可取 holm、bonferroni、bh 或 none。默认 Holm。若工单指定更大检验族或门控规则，统一收集原始 p 后另算。不可把每个事后选择的显著项各自设为一族。
 
@@ -51,8 +52,15 @@
 
 默认 `alpha=0.05`，`seed=202612`，按作业 ID 派生独立随机流。双侧逐项区间与原始检验比较。校正后 p 与逐项区间可能不同。需要同时区间时按预定族重算。重抽样区间为 2000 次百分位区间，独立组分层抽样，配对及相关共享索引，有效次数不足 95% 时留空。重抽样效应量与检验的原假设可能不同，不能反过来从该区间判定检验。小样本、极端偏态、边界或大量并列时说明不稳定性。
 
-数值样本 n≥4 用组内 1.5 IQR 围栏标记，主分析保留。两组同时报告去标记后的均值差，配对时整对处理。多组、相关或模型需补算相同目标的敏感性结果。n 在 3 到 5000 且非常数时给出 Shapiro–Wilk，独立组提供以中位数为中心的 Levene。无明显证据拒绝假设并不证明假设成立。`margin` 是工单给出的非负实际意义阈值，用于均值差解释。没有来源时留空。
+样本量在 3 到 5000 且非常数时给出 Shapiro–Wilk，独立组提供以中位数为中心的 Levene。无明显证据拒绝假设并不证明假设成立。`margin` 是工单给出的非负实际意义阈值，用于均值差解释。没有来源时留空。
+
+### 2.0 中的核查顺序
+
+1. 打开 flow.csv。每行的 eligible 等于 incomplete、unmatched 和 used 之和。missing_y_fraction 是应用键规则、工单筛选和水平选择后，结局缺失或无效的行数除以该组符合条件的行数。组别缺失单列。逐字段缺失和具体行号见 flow。配对前对同对象同条件的多条记录报错，即使有一条结局缺失也需确认。缺键与同键冲突的更早处理见 rows.csv。
+2. 打开 effects.csv。按 analysis 和 path 定位 analysis.json 中同一项检验。group_sizes 为有关各组实际行数。配对的两组人数相同，取其中一个人数作为对数。ci 为逐项区间。多项均值差和斜率另算双侧 Bonferroni 区间，尾概率为 α/(2m)，与所选 p 值校正独立。一族中未能估计的预定假设仍占一个名额。均值差另附 Cohen d 或配对 dz 的重抽样区间，分母为零的抽样无效。合并 SD 会受组方差和分配比例影响。最小组少于 10 时，Kruskal–Wallis 补充固定组大小、9999 次置换的原始 p，按加一规则计算。该补充未调整，也不替换主检验。
+3. 打开各作业的 scenarios。复算使用主分析选定的组别顺序、估计目标、假设族、算法和种子。exact 仅对选取的全部原始字段完全一致的行保留首次出现者。iqr 在数值组内 n≥4 时按 1.5 IQR 标记，相关和回归取所有入模变量标记的并集。配对还检查差值，移除时整对处理。cook 单独暂时排除 Cook 距离大于 4/n 的模型行。各情形独立、不迭代、不改变主分析。frequency 仅作计数，不参与复算。计划中设 `"sensitivity":false` 可关闭这些额外模型，报告仍保留旧版两组描述性核对。
+4. 比较 base 与 alternative。decision_flip 按校正后 p 与 α 判断，direction_flip 只记录严格符号反转。outside_primary_ci 是复算点估计落在原逐项区间外的描述性提示，不提供差异检验。family_only 表示当前作业样本未变，但同族校正结果受其他作业影响。替代拟合失败见 error，不能将其解释为结论稳健。复核删行是否改变协变量范围或目标人群。认定观察异常、独立重复和适用范围仍需研究设计证据。
 
 退出码 2 表示分析部分完成或输入比对有差异。核对实际文件。缺字段、单位或查询失败时查看错误和 failure.json，检查表名、拼写、字典或只读快照。部分失败不会删除同批其他有效结果。修复后使用新目录复跑。用 `verify.py RUN [REPLAY]` 检查哈希、从选取快照再清洗、按记录号独立复算均值/中位数/SD、均值差与 t 区间关系。第二目录检查完整 analysis.json 一致性，需要同一输入、计划和软件环境。哈希用于核对变化，无法替代可信来源。
 
-`deliver.py CASE RUN BINDINGS RESULT --build` 创建新文件，不能覆盖已有结果。bindings 内的 template 按实际合同组织。`{"$from":"/run/analyses/0/tests/0/p"}` 从 analysis.json 取原值，`/case/...` 从案例取值。required_pointers 逐条枚举人工确认的必需路径，artifacts 列出指向相对文件路径的 JSON 指针。去掉 --build 复核绑定、字段值和文件。检查器仅支持常见 required、properties、type、enum、items、minItems 和 additionalProperties=false 等简单格式。复杂模式、跨文件数值、自然语言约束和取舍仍要逐条查验。
+`deliver.py CASE RUN BINDINGS RESULT --build` 创建新文件，不能覆盖已有结果。bindings 内的 template 按实际合同组织。`{"$from":"/run/analyses/0/tests/0/p"}` 从 analysis.json 取原值，`/case/...` 从案例取值。required_pointers 逐条枚举人工确认的必需路径，artifacts 列出指向相对文件路径的 JSON 指针。去掉 --build 复核绑定、字段值和文件。检查器支持 required、properties、type、enum、items、长度、唯一性、数值上下限和 additionalProperties=false 等常见约束。涉及引用、组合模式或不同方言时需使用相应验证器。跨文件数值、自然语言约束和取舍仍要逐条查验。

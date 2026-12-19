@@ -2,6 +2,80 @@
 import sys,csv,math,statistics,json,tempfile
 from pathlib import Path
 from source import read,digest,clean
+from collections import defaultdict
+
+def family_check(tests,method):
+    ranked=sorted((t for t in tests if t.get('p') is not None),key=lambda t:t['p'])
+    n=len(tests)
+    for i,t in enumerate(ranked):
+        if method=='holm':
+            value=max((n-k)*ranked[k]['p'] for k in range(i+1))
+        elif method=='bh':
+            value=min(n*ranked[k]['p']/(k+1) for k in range(i,len(ranked)))
+        elif method=='bonferroni': value=t['p']*n
+        else: value=t['p']
+        require(t['family_size']==n and t['correction']==method,'Incorrect family')
+        same(min(value,1),t['p_adjusted'])
+
+def flow_check(a,j,index):
+    eligible=[v for v in index.values() if all(v[k] in choices for k,choices in j.get('where',{}).items())]
+    g=j.get('group')
+    eligible=[v for v in eligible if not g or v[g] is None or v[g] in a['order']]
+    need=[j['y']]+[j[k] for k in ('group','pair','x') if j.get(k)]+j.get('predictors',[])
+    used={i for group in a['records'] for i in group}
+    require(used.union(a['excluded'])=={r['_record'] for r in eligible},'Wrong population')
+    require(sum(d['eligible'] for d in a['flow'])==len(eligible),'Incorrect eligibility')
+    for d in a['flow']:
+        block=[r for r in eligible if not g or r[g]==d['level']]
+        invalid=[r['_record'] for r in block if any(r[k] is None for k in need)]
+        full={r['_record'] for r in block}-set(invalid)
+        require(len(block)==d['eligible'] and invalid==d['incomplete'],'Incomplete record mismatch')
+        require(set(d['unmatched'])==full-used and len(full & used)==d['used'],'Wrong unmatched records')
+        require(d['missing']=={k:sum(r[k] is None for r in block) for k in need},'Wrong missing count')
+        if block: same(d['missing_y_fraction'],d['missing'][j['y']]/len(block))
+    for s in a['scenarios']:
+        removed=set(s['removed'])
+        require(removed<=used and len(used-removed)==s['n_remaining'],'Wrong sensitivity population')
+        if 'pair_ids' in a:
+            require(all((i in removed)==(k in removed) for i,k in zip(*a['records'])),'Broken sensitivity pair')
+        for c in s.get('comparisons',[]):
+            if 'error' in c: continue
+            x,y=c['base'],c['alternative']
+            same(y['estimate']-x['estimate'],c['delta'])
+            require(x['family_size']==y['family_size'],'Hypothesis family changed')
+            require(c['decision_flip']==((x['p_adjusted']<=a['alpha'])!=(y['p_adjusted']<=a['alpha'])),'Wrong threshold change')
+            require(c['direction_flip']==(x['estimate']*y['estimate']<0),'Wrong sign change')
+
+def numeric_check(t,j,a,index):
+    from scipy import stats
+    import numpy as np
+    kind=t['test']
+    groups={str(g):np.array([index[i][a['y']] for i in grp]) for g,grp in zip(a['order'],a['records'])}
+    xs=[groups[str(g)] for g in t.get('comparison',a['order'])]
+    if kind in ('welch','student','paired'):
+        ref=stats.ttest_rel(*xs) if kind=='paired' else stats.ttest_ind(*xs,equal_var=kind=='student')
+        same(ref.df,t['df'])
+        if 'bonferroni_ci' in t:
+            ci=ref.confidence_interval(confidence_level=1-a['alpha']/t['family_size'])
+            for value,expected in zip(t['bonferroni_ci'],ci): same(value,expected)
+    elif kind=='kruskal': ref=stats.kruskal(*xs)
+    elif kind=='mannwhitney': ref=stats.mannwhitneyu(*xs,alternative='two-sided',method='auto')
+    elif kind=='anova': ref=stats.f_oneway(*xs)
+    elif kind=='welch_anova':
+        try: ref=stats.f_oneway(*xs,equal_var=False)
+        except TypeError:
+            same(stats.f.sf(t['statistic'],*t['df']),t['p'])
+            return
+    elif kind in ('pearson','spearman'):
+        x=[index[i][j['x']] for i in a['records'][0]]
+        ref=(stats.pearsonr if kind=='pearson' else stats.spearmanr)(x,xs[0])
+    elif kind=='OLS HC3':
+        same(t['estimate']/t['se'],t['statistic'])
+        same(2*stats.t.sf(abs(t['statistic']),t['df']),t['p'])
+        return
+    else: return
+    same(ref.statistic,t['statistic'])
+    same(ref.pvalue,t.get('asymptotic_p',t['p']))
 
 def require(test,info):
     if not test: raise ValueError(info)
@@ -27,11 +101,25 @@ def verify(root):
     index={d['_record']:d for d in rows}
     require([a['id'] for a in r['analyses']]==[j['id'] for j in p['analyses']],'Wrong analysis plan')
     report=(root/'report.md').read_text(encoding='utf8')
+    families=defaultdict(list)
+    for a,j in zip(r['analyses'],p['analyses']):
+        if j['method'] not in ('describe','frequency'):
+            families[a['family']].extend(a['tests'] or [{}]*max(1,len(j.get('predictors',[]))))
+        family_check(a.get('pairwise',[]),j.get('post_adjust','holm'))
+    for members in families.values(): family_check(members,p.get('adjust','holm'))
+    with (root/'effects.csv').open(encoding='utf-8-sig',newline='') as f:
+        effects=list(csv.DictReader(f))
+    valid=[t for a in r['analyses'] for t in a['tests']+a.get('pairwise',[]) if not t.get('error')]
+    require(len(effects)==len(valid),'Wrong effect count')
+    for row,test in zip(effects,valid):
+        for k in ('estimate','p','p_adjusted'): same(float(row[k]),test[k])
+        require(json.loads(row['ci'])==test['ci'],'Effect interval mismatch')
     for a,j in zip(r['analyses'],p['analyses']):
         if 'error' in a:
             require(a['status']=='partial' and r['status']=='partial','Concealed failure')
             continue
         recs=a['records']
+        flow_check(a,j,index)
         used=[i for grp in recs for i in grp]
         require(len(set(used))==len(used)==a['n_used'] and len(used)+len(a['excluded'])==a['n_eligible'],'Sample balance')
         require(not set(used).intersection(a['excluded']),'Excluded row included')
@@ -40,7 +128,12 @@ def verify(root):
         m={}
         for label,grp in zip(a['order'],recs):
             if j.get('group'): require(all(index[i][j['group']]==label for i in grp),'Group mismatch')
-            if j['method']=='categorical': continue
+            if j['method'] in ('categorical','frequency'):
+                for d in a['frequencies']:
+                    if d['group']==label:
+                        require(d['denominator']==len(grp) and d['count']==sum(index[i][j['y']]==d['level'] for i in grp),'Frequency mismatch')
+                        if grp: same(d['count']/len(grp),d['proportion'])
+                continue
             vals=[index[i][j['y']] for i in grp]
             d=a['summary'][str(label)]
             require(d['n']==len(vals),'Count mismatch')
@@ -51,6 +144,7 @@ def verify(root):
         for t in a['tests']+a.get('pairwise',[]):
             require(t['interpretation'] in report,'Text mismatch')
             if t.get('error'): continue
+            numeric_check(t,j,a,index)
             require(0<=t['p']<=t['p_adjusted']+1e-15 and t['p_adjusted']<=1,'Invalid p')
             if t['measure']=='mean difference':
                 first,second=t['comparison']

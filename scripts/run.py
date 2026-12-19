@@ -35,6 +35,7 @@ def run(src,plan,out):
         r=dict(case_id=case,status='partial',source=meta,alpha=alpha,seed=seed,audit=audit,analyses=[])
         dump(out/'analysis.json',r)
         from analysis import analyse,adjust,np
+        from robustness import evaluate,export,stream
         from render import plot,explain,report
         families=defaultdict(list)
         for j in jobs:
@@ -45,10 +46,9 @@ def run(src,plan,out):
             try:
                 with warnings.catch_warnings(record=True) as w:
                     warnings.simplefilter('always',RuntimeWarning)
-                    key=int.from_bytes(hashlib.sha256(j['id'].encode()).digest()[:4],'big')
-                    view=analyse(rows,p,j,alpha,np.random.default_rng([seed,key]),a)
+                    view=analyse(rows,p,j,alpha,stream(seed,j['id']),a)
                     a['alerts']+=sorted(set(str(z.message) for z in w if issubclass(z.category,RuntimeWarning)))
-                if j['method']!='describe' and not a['tests']: raise ValueError('Missing inference')
+                if j['method'] not in ('describe','frequency') and not a['tests']: raise ValueError('Missing inference')
                 json.dumps(a,allow_nan=False,default=lambda x:x.tolist())
                 if view and j.get('plot',p.get('plot',True)):
                     name=j['id']+'.png'
@@ -63,7 +63,8 @@ def run(src,plan,out):
                 a.update(status='partial',error=type(e).__name__+': '+str(e),tests=[])
                 a.pop('pairwise',None)
                 # Reserve the planned primary tests when a method cannot run.
-                families[family].extend([dict(p=None)]*max(1,len(j.get('predictors',[]))))
+                if j['method'] not in ('describe','frequency'):
+                    families[family].extend([dict(p=None)]*max(1,len(j.get('predictors',[]))))
                 def safe(v):
                     if isinstance(v,dict): return {k:safe(x) for k,x in v.items()}
                     if isinstance(v,list): return [safe(x) for x in v]
@@ -72,6 +73,8 @@ def run(src,plan,out):
                     return v
                 r['analyses'][-1]=safe(a)
         for fam,tests in families.items(): adjust(tests,p.get('adjust','holm'))
+        evaluate(rows,raw,p,r)
+        export(out,r)
         for j,a in zip(jobs,r['analyses']):
             for t in a['tests']+a.get('pairwise',[]):
                 t['interpretation']=explain(t,a,j,alpha)
@@ -80,7 +83,7 @@ def run(src,plan,out):
         (out/'report.md').write_text(report(r,p),encoding='utf8')
         code=out/'code'
         code.mkdir()
-        for f in ('run.py','analysis.py','source.py','infer.py','render.py','verify.py'):
+        for f in ('run.py','analysis.py','source.py','infer.py','render.py','verify.py','robustness.py'):
             shutil.copyfile(Path(__file__).with_name(f),code/f)
         packages={}
         for k in ('numpy','scipy','matplotlib','openpyxl','xlrd'):
@@ -92,7 +95,7 @@ def run(src,plan,out):
             '    python -B code/verify.py . ../replay\n\n'
             'snapshot.json contains the original selected records in query order. Compare the input hash before reusing the plan.\n',encoding='utf8')
         hashes={f.relative_to(out).as_posix():digest(f) for f in sorted(out.rglob('*')) if f.is_file()}
-        dump(out/'manifest.json',dict(version='1.0',python=platform.python_version(),packages=packages,
+        dump(out/'manifest.json',dict(version='2.0',python=platform.python_version(),packages=packages,
              seed=seed,sha256=hashes,input_sha256=meta['sha256'],status=r['status']))
         print(json.dumps(dict(case_id=case,status=r['status'],retained=len(rows),
               issues=[(a['id'],a.get('error',a['alerts'])) for a in r['analyses'] if a['status']!='ok']),ensure_ascii=False))
