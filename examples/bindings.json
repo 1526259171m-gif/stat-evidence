@@ -1,0 +1,43 @@
+{
+  "required_pointers": [
+    "/case_id",
+    "/status",
+    "/primary/n",
+    "/primary/difference_mg_L",
+    "/primary/ci",
+    "/primary/p",
+    "/primary/interpretation",
+    "/evidence",
+    "/limitations"
+  ],
+  "artifacts": [
+    "/evidence"
+  ],
+  "template": {
+    "case_id": {
+      "$from": "/run/case_id"
+    },
+    "status": {
+      "$from": "/run/status"
+    },
+    "primary": {
+      "n": {
+        "$from": "/run/analyses/0/n_used"
+      },
+      "difference_mg_L": {
+        "$from": "/run/analyses/0/tests/0/estimate"
+      },
+      "ci": {
+        "$from": "/run/analyses/0/tests/0/ci"
+      },
+      "p": {
+        "$from": "/run/analyses/0/tests/0/p"
+      },
+      "interpretation": {
+        "$from": "/run/analyses/0/tests/0/interpretation"
+      }
+    },
+    "limitations": "Artificial samples. Small groups. Review missingness, excluded negative value and sensitivity before interpretation.",
+    "evidence": "run/analysis.json"
+  }
+}
