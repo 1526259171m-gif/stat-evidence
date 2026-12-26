@@ -28,6 +28,7 @@ def get(obj,ptr):
 def project(t,ctx):
     if isinstance(t,list): return [project(x,ctx) for x in t]
     if not isinstance(t,dict): return t
+    if '$need' in t: raise ValueError('Unresolved template field: '+str(t['$need']))
     if set(t)=={'$from'}: return get(ctx,t['$from'])
     return {k:project(v,ctx) for k,v in t.items()}
 
@@ -40,7 +41,8 @@ def validate(obj,schema,where=''):
                     for k in kind),where+': type outside union')
     if isinstance(kind,str) and kind in types:
         require(isinstance(obj,types[kind]) and not (kind in ['integer','number'] and isinstance(obj,bool)),where+': expected '+kind)
-    if isinstance(schema.get('enum'),list): require(obj in schema['enum'],where+': enum mismatch')
+    if isinstance(schema.get('enum'),list):
+        require(any(obj==v and isinstance(obj,bool)==isinstance(v,bool) for v in schema['enum']),where+': enum mismatch')
     if 'const' in schema: compare(obj,schema['const'],where)
     if isinstance(obj,(int,float)) and not isinstance(obj,bool):
         if 'minimum' in schema: require(obj>=schema['minimum'],where+': below minimum')
@@ -84,26 +86,28 @@ def deliver(case,folder,binding,result,write=False):
     spec=load(binding)
     run=verify(folder)
     require(run['case_id']==doc['case_id'],'Wrong case')
-    expected=project(spec['template'],dict(run=run,case=doc,brief=load(folder/'brief.json'),profile=load(folder/'profile.json')))
+    expected=project(spec['template'],dict(run=run,case=doc,brief=load(folder/'brief.json'),profile=load(folder/'profile.json'),
+                       answers=load(folder/'answers.json')))
     require(expected['case_id']==doc['case_id'],'Missing or wrong case_id')
     if run['status']!='ok':
         require(str(expected.get('status','')).strip().lower() not in ('ok','success','complete','completed'),'Do not claim success on partial data')
-    contract=doc['output_contract']
-    validate(expected,contract)
-    if isinstance(contract,list):
-        for k in contract:
-            if isinstance(k,str): require(k in expected,'Missing '+k)
+    from contract import check_document
+    receipt=check_document(doc,expected,result.parent,spec.get('artifacts',[]))
     for ptr in spec.get('required_pointers',[]):
         get(expected,ptr)
-    for ptr in spec.get('artifacts',[]):
-        rel=get(expected,ptr)
-        file=(result.parent/rel).resolve()
-        require(file.is_relative_to(result.parent.resolve()) and file.is_file() and file.stat().st_size,ptr+': unresolved artifact')
     if write:
         with result.open('x',encoding='utf8') as f:
             f.write(json.dumps(expected,ensure_ascii=False,allow_nan=False,indent=2)+'\n')
     compare(load(result),expected)
-    print('Verified bindings, declared paths and supported schema subset. Review prose requirements separately.')
+    if write and result.name=='result.json' and (result.parent/'review.json').is_file():
+        review=load(result.parent/'review.json')
+        if review.get('case_id')==doc['case_id']:
+            review.pop('next_step',None)
+            review.pop('error',None)
+            review.update(status=expected.get('status',run['status']),checks=receipt,bindings='verified',analysis_status=run['status'])
+            (result.parent/'review.json').write_text(json.dumps(review,ensure_ascii=False,indent=2)+'\n',encoding='utf8')
+    print('Verified bindings and declared paths.',receipt['schema_check'])
+    return receipt
 
 if __name__=='__main__':
     if len(sys.argv) not in [5,6] or (len(sys.argv)==6 and sys.argv[5]!='--build'):

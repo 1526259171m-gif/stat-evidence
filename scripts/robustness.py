@@ -11,7 +11,7 @@ def stream(seed,name):
 
 def exclusions(a,exact,scenario):
     groups=a['records']
-    if scenario=='exact':
+    if scenario in ('exact','observation'):
         remove=exact.intersection(i for group in groups for i in group)
     elif scenario=='cook':
         remove=set(a.get('model',{}).get('influential_records',[]))
@@ -57,8 +57,10 @@ def evaluate(rows,raw,p,r):
     if p.get('sensitivity',True) is False:
         r['sensitivity']='disabled by plan'
         return
-    r['sensitivity']='exact, iqr, cook separately. Primary rows and hypothesis families fixed before alternative fits.'
-    for scenario in ('exact','iqr','cook'):
+    r['sensitivity']='Full raw duplicates, IQR flags, Cook distance and (if specified) observation fields separately. Primary sample and hypothesis families fixed.'
+    repeated={i for group in r['audit'].get('observation_sets',[]) for i in group[1:]}
+    for scenario in ('exact','iqr','cook','observation'):
+        if scenario=='observation' and not repeated: continue
         families=defaultdict(list)
         fitted=[]
         for j,a in jobs:
@@ -67,7 +69,7 @@ def evaluate(rows,raw,p,r):
                 if j['method'] not in ('describe','frequency'):
                     family.extend({'p':None} for _ in range(max(1,len(j.get('predictors',[])))))
                 continue
-            remove=exclusions(a,exact,scenario)
+            remove=exclusions(a,repeated if scenario=='observation' else exact,scenario)
             if not remove or j['method']=='frequency':
                 b=dict(tests=deepcopy(a['tests']))
                 family.extend(b['tests'])
@@ -86,6 +88,11 @@ def evaluate(rows,raw,p,r):
                     raise ValueError('Population or hypothesis count changed unexpectedly')
                 json.dumps(b,allow_nan=False,default=lambda x:x.tolist())
                 info['alerts']=b['alerts']
+                info['range_changes']={}
+                for key,vals in a.get('predictors',{}).items():
+                    alt=b['predictors'][key]
+                    if [vals['min'],vals['max']]!=[alt['min'],alt['max']]:
+                        info['range_changes'][key]=dict(primary=[vals['min'],vals['max']],alternative=[alt['min'],alt['max']])
                 if 'partition' in a and 'partition' in b:
                     info['strata']={k:b['partition'][k] for k in ('within','within_minus_pooled','reversal')}
                 family.extend(b['tests'])

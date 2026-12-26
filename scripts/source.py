@@ -138,6 +138,25 @@ def records(path, opt, inspect=False):
         meta['exact_extra_rows']=len(rows)-len(set(tuple(r.values()) for r in rows))
     return meta,rows
 
+def unknown_unit(spec):
+    return spec.get('type')=='number' and str(spec.get('unit') or '').strip().lower() in (
+        '', '?','unknown','待定','未知','未说明','unspecified','n/a','tbd','none','null')
+
+def observation_review(rows,p):
+    fields=p.get('observation_fields')
+    if fields is None: return {}
+    if not isinstance(fields,list) or not fields or len(set(fields))!=len(fields) or not set(fields)<=p['fields'].keys():
+        raise ValueError('Use a nonempty list of distinct measured observation_fields')
+    groups=defaultdict(list)
+    skipped=[]
+    for r in rows:
+        identity=tuple(r[k] for k in fields)
+        if None in identity: skipped.append(r['_record'])
+        else: groups[identity].append(r['_record'])
+    duplicates=[ids for ids in groups.values() if len(ids)>1]
+    return dict(observation_fields=fields,observation_sets=duplicates,observation_incomplete=skipped,
+        observation_extra_rows=sum(len(v)-1 for v in duplicates))
+
 def parse(raw,spec):
     if raw is None: return None,'null'
     s=str(raw).strip()
@@ -164,10 +183,11 @@ def clean(rows,p,out):
     if not rows or not fields: raise ValueError('No rows or fields')
     if not set(fields)<=rows[0].keys() or set(fields)&{'_record','_action'}: raise ValueError('Unknown or reserved field')
     if not p.get('source_ref') or not p.get('independent_unit'): raise ValueError('Specify source_ref and independent_unit')
+    unresolved=[k for k,s in fields.items() if unknown_unit(s)]
     for k,s in fields.items():
-        if s['type']=='number' and str(s.get('unit') or '').strip().lower() in ('','?','unknown','待定'): raise ValueError('Missing unit: '+k)
         if s['type']=='number' and s.get('scale',1)==0: raise ValueError('Zero scale: '+k)
     key=p['key']
+    if set(unresolved)&set(key): raise ValueError('Resolve units of key fields first')
     if not set(key)<=fields.keys(): raise ValueError('Unknown key')
     policy=p['duplicates']
     if policy not in ('keep','collapse_key','collapse_exact','error'): raise ValueError('Unknown duplicates policy')
@@ -176,7 +196,11 @@ def clean(rows,p,out):
     for i,raw in enumerate(rows,1):
         d={'_record':i,'_action':'keep'}
         for k,spec in fields.items():
-            v,code=parse(raw[k],spec)
+            if k in unresolved:
+                v=None
+                code='missing' if raw[k] is None or not str(raw[k]).strip() or str(raw[k]).strip() in [str(c) for c in spec.get('na',[])] else 'unit_unresolved'
+            else:
+                v,code=parse(raw[k],spec)
             d[k]=v; tally[k][code]+=1
             cells.append(dict(record=i,field=k,raw_json=json.dumps(raw[k],ensure_ascii=False),
                               converted=v,status=code,unit=spec.get('unit','')))
@@ -207,7 +231,8 @@ def clean(rows,p,out):
     table(out/'rows.csv',result)
     table(out/'clean.csv',keep,list(result[0]))
     audit=dict(n_input=len(rows),n_retained=len(keep),actions=dict(Counter(r['_action'] for r in result)),
-               duplicates=dup,field_counts={k:dict(v) for k,v in tally.items()})
+               duplicates=dup,field_counts={k:dict(v) for k,v in tally.items()},unresolved_units=unresolved,
+               **observation_review(keep,p))
     dump(out/'audit.json',audit)
     if not keep: raise ValueError('No eligible rows after key review')
     return keep,audit

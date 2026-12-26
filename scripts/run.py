@@ -90,21 +90,25 @@ def run(src,plan,out,mirror_path=None):
                     return v
                 r['analyses'][-1]=safe(a)
         for fam,tests in families.items(): adjust(tests,p.get('adjust','holm'))
+        from safeguards import assess
+        assess(r,p,rows)
         evaluate(rows,raw,p,r)
         export(out,r)
         for j,a in zip(jobs,r['analyses']):
             for t in a['tests']+a.get('pairwise',[]):
                 t['interpretation']=explain(t,a,j,alpha)
-        r['status']='ok' if matching['status'] not in ('failed','mismatch') and all(a['status']=='ok' for a in r['analyses']) else 'partial'
+        r['status']='ok' if not audit['unresolved_units'] and matching['status'] in ('single_source','matched') and all(a['status']=='ok' for a in r['analyses']) else 'partial'
         make_brief(r,p,out,stats,matching)
+        from findings import publish
+        publish(r,p,out)
         dump(out/'analysis.json',r)
         (out/'report.md').write_text(report(r,p),encoding='utf8')
         code=out/'code'
         code.mkdir()
-        for f in ('run.py','analysis.py','source.py','infer.py','render.py','verify.py','robustness.py','context.py','ledger.py','evidence.py','deliver.py','case.py'):
+        for f in ('run.py','analysis.py','source.py','infer.py','render.py','verify.py','robustness.py','context.py','ledger.py','evidence.py','deliver.py','case.py','safeguards.py','contract.py','findings.py'):
             shutil.copyfile(Path(__file__).with_name(f),code/f)
         packages={}
-        for k in ('numpy','scipy','matplotlib','openpyxl','xlrd'):
+        for k in ('numpy','scipy','matplotlib','openpyxl','xlrd','jsonschema'):
             try: packages[k]=importlib.metadata.version(k)
             except importlib.metadata.PackageNotFoundError: pass
         (out/'requirements.txt').write_text(''.join(f'{k}=={v}\n' for k,v in packages.items()),encoding='utf8')
@@ -114,7 +118,7 @@ def run(src,plan,out,mirror_path=None):
             '    python -B code/verify.py . ../replay\n\n'
             'snapshot.json contains the original selected records in query order. Compare the input hash before reusing the plan.\n',encoding='utf8')
         hashes={f.relative_to(out).as_posix():digest(f) for f in sorted(out.rglob('*')) if f.is_file()}
-        dump(out/'manifest.json',dict(version='4.0',python=platform.python_version(),packages=packages,
+        dump(out/'manifest.json',dict(version='5.0',python=platform.python_version(),packages=packages,
              seed=seed,sha256=hashes,input_sha256=meta['sha256'],status=r['status']))
         print(json.dumps(dict(case_id=case,status=r['status'],retained=len(rows),database=matching['status'],
               issues=[(a['id'],a.get('error',a['alerts'])) for a in r['analyses'] if a['status']!='ok']),ensure_ascii=False))

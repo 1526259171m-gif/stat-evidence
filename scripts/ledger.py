@@ -4,10 +4,11 @@ import sqlite3
 import math
 from collections import Counter, defaultdict
 from pathlib import Path
-from source import records,parse,dump,table,identifier
+from source import records,parse,dump,table,identifier,unknown_unit
 
 def reconcile(left,right,fields,key):
     def normalize(v,s):
+        if unknown_unit(s): return ('unit_unresolved',json.dumps(v,ensure_ascii=False))
         converted,code=parse(v,s)
         if code=='ok': return ('valid',converted)
         if code in ('null','missing'): return ('missing',None)
@@ -99,6 +100,8 @@ def mirror_review(folder,src,leftmeta,left,p,mirror):
             out['excluded_columns']=[[k for k in m['columns'] if k not in p['fields']] for m in (leftmeta,meta)]
             out.update(status='matched' if out['comparison']['same'] else 'mismatch',
                        note='Only fields declared in plan. See mirror_source.json and mirror_snapshot.json. Unmatched row numbers are representatives if duplicated.')
+            if any(unknown_unit(s) for s in p['fields'].values()):
+                out.update(status='unresolved',note='Unconfirmed units. Raw matching alone is insufficient for harmonization.')
         if any(not z['checked_counts_and_available_moments'] for k in ('primary_sql','mirror_sql') for z in out.get(k) or []):
             out.update(status='mismatch',note='Raw SQL aggregates disagree with selected values. Review query determinism.')
     except Exception as exc:

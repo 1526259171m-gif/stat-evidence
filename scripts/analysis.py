@@ -1,6 +1,7 @@
 from collections import Counter
 from infer import *
 from context import partition,linear_checks
+from source import unknown_unit
 
 def regression(data,names,alpha):
     y=data[:,-1]
@@ -45,6 +46,12 @@ def analyse(rows,p,j,alpha,rng,out):
         check(kind=='pearson' and fields[j['strata']]['type'] in ('category','number'),
               'Use strata with Pearson and verified discrete levels')
         need.append(j['strata'])
+    if 'cluster' in j:
+        check(kind=='ols' and isinstance(j['cluster'],list) and j['cluster'] and len(set(j['cluster']))==len(j['cluster']),
+              'cluster requires OLS and distinct cluster fields')
+        need.extend(name for name in j['cluster'] if name not in need)
+    unresolved=[k for k in need+list(j.get('where',{})) if unknown_unit(fields[k])]
+    check(not unresolved,'Resolve units from dictionary before using '+', '.join(unresolved))
     check(len(need)==len(set(need)),'Repeated variable roles')
     check(paired==bool(pair),'Match a paired method to an explicit pair key')
     check(not (g and (xy or pred)),'Use an explicit stratum for a conditional model')
@@ -146,6 +153,14 @@ def analyse(rows,p,j,alpha,rng,out):
             if any(v is None or v>5 for v in model['vif'].values()): alerts.append('Inspect correlated predictors and coefficient stability. VIF > 5 is a screen only.')
             if model['residuals']['shapiro'] and model['residuals']['shapiro']['p']<alpha: alerts.append('Review residual Q-Q plot. Normal-error assumption questionable.')
             out.update(tests=terms[1:],intercept=terms[0],model=model)
+            if 'cluster' in j:
+                from safeguards import cluster_fit
+                out['cluster']=cluster_fit(retained,j,data,terms,alpha)
+                if out['cluster']['status']!='ok':
+                    out['status']='partial'
+                    alerts.append(out['cluster']['reason'])
+                elif out['cluster']['groups']<30:
+                    alerts.append('Few independent clusters. CR1 intervals may undercover. Treat as exploratory.')
             if model['condition_number']>1000: alerts.append('Check scaling and collinearity')
             return ('ols',model['fitted'],model['residual'])
         out['tests']=[association(data[:,0],data[:,1],kind,alpha,rng)]

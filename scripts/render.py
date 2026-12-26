@@ -141,10 +141,13 @@ def report(r,p):
         c=match['comparison']
         lines.append(f"原表 {c['left_n']} 行，副本 {c['right_n']} 行，匹配 {c['matched']} 行，两侧独有 {len(c['left_only'])} 和 {len(c['right_only'])} 行。")
     if match.get('error'): lines.append('核对失败。'+match['error'])
-    lines.extend(['','| 字段 | 单位或类型 | 有效 | 缺失 | 缺失率 | 无效 |','|---|---|---:|---:|---:|---:|'])
+    if a.get('observation_fields'):
+        lines.append(f"按 {a['observation_fields']} 核对键审核后完整测量，重复候选多出 {a['observation_extra_rows']} 条，另有 {len(a['observation_incomplete'])} 条字段不全。候选仅供敏感性分析，身份需另证。")
+    lines.extend(['','| 字段 | 单位或类型 | 有效 | 缺失 | 缺失率 | 无效 | 单位待核 |','|---|---|---:|---:|---:|---:|---:|'])
     for k,v in a['field_counts'].items():
         miss=v.get('missing',0)+v.get('null',0)
-        lines.append(f"| {k} | {p['fields'][k].get('unit',p['fields'][k]['type'])} | {v.get('ok',0)} | {miss} | {miss/a['n_input']:.2%} | {a['n_input']-miss-v.get('ok',0)} |")
+        pending=v.get('unit_unresolved',0)
+        lines.append(f"| {k} | {p['fields'][k].get('unit',p['fields'][k]['type'])} | {v.get('ok',0)} | {miss} | {miss/a['n_input']:.2%} | {a['n_input']-miss-v.get('ok',0)-pending} | {pending} |")
     lines.extend(['','以上按原始行计，见 quality.csv。键审核后的分布、频数和围栏外取值见 descriptives.csv、frequencies.csv 和 outliers.csv。', ''])
     for item in r['analyses']:
         lines.extend(['',f"## {item['id']} · {item['status']}",'',item.get('rationale','')])
@@ -191,13 +194,31 @@ def report(r,p):
             lines.append('方差膨胀因子 '+', '.join(k+' '+fmt(v) for k,v in m['vif'].items())+f"。Cook 距离超过 4/n 的记录有 {len(m['influential_records'])} 条，高杠杆候选 {len(m['high_leverage_records'])} 条，见 diagnostics.csv。")
             lines.append('稳健标准误不能修复非线性或组内依赖。先核对残差图、取值支持范围与独立单位，再解释斜率。')
         for v in item.get('tests',[])+item.get('pairwise',[]): lines.extend(['',v['interpretation']])
+        if 'missing_bounds' in item:
+            z=item['missing_bounds']
+            lines.append(f"已知组别的未测或无效值若都落在 {fmt(z['bounds'])} {item['unit']}（{z['source']}），全组均值差的可能范围为 {fmt(z['difference'])} {item['unit']}。这是缺失敏感性范围，不含抽样误差。组别未知的 {z['missing_group']} 行不在此范围内。")
+        if item.get('trimmed_20pct'):
+            lines.extend(['','### 两端各截尾 20% 的敏感性核查','','Yuen 检验估计截尾均值之差。目标改变，原始均值差仍为主分析。Holm 仅在本项截尾比较内校正，区间为逐项区间。'])
+            for t in item['trimmed_20pct']:
+                if t['p'] is None: lines.append(t['reason'])
+                else: lines.append(f"- {fmt(t['comparison'])} · 未截尾差 {fmt(t['primary'])}，截尾差 {fmt(t['estimate'])} {item['unit']}，区间 {fmt(t['ci'])}，t {fmt(t['statistic'])}，df {fmt(t['df'])}，原始 p {fmt(t['p'])}，校正 p {fmt(t['p_adjusted'])}。")
+        if 'cluster' in item:
+            c=item['cluster']
+            lines.extend(['','### 组内依赖核查','',f"按 {c['fields']} 得 {c['groups']} 簇，其中 {c['repeated_groups']} 簇含重复记录，最大簇 {c['largest']} 行。分簇须有设计依据，簇间须独立。"])
+            if c['status']!='ok': lines.append(c['reason'])
+            else:
+                lines.append(f"固定样本与回归系数，按簇计算 CR1 标准误，df={c['df']}。区间为逐项近似区间，校正仅针对同模型斜率。")
+                for t in c['slopes']:
+                    lines.append(f"- {t['parameter']} · 系数 {fmt(t['estimate'])}，HC3 标准误 {fmt(t['hc3_se'])}，CR1 标准误 {fmt(t['se'])}，比值 {fmt(t['ratio'])}，区间 {fmt(t['ci'])}，t {fmt(t['statistic'])}，原始 p {fmt(t['p'])}，Holm p {fmt(t['p_adjusted'])}。")
         if item.get('scenarios'):
             lines.extend(['','### 敏感性复算','','以下变更仅用于核查，不改变主分析。原始记录号和两次区间见 analysis.json 的 scenarios。'])
         for s in item.get('scenarios',[]):
-            rule={'exact':'完全相同行仅保留首行','iqr':'去除 1.5 IQR 围栏外的记录','cook':'去除 Cook 距离大于 4/n 的记录'}[s['rule']]
+            rule={'exact':'完全相同行仅保留首行','observation':'指定观测字段相同仅保留首行','iqr':'去除 1.5 IQR 围栏外的记录','cook':'去除 Cook 距离大于 4/n 的记录'}[s['rule']]
             lines.append(f"\n{rule}，本项 {s['n_full']} → {s['n_remaining']} 行。")
             if s.get('family_only'): lines.append('本项数据未变，变化来自同族其他检验的校正。')
             if 'error' in s: lines.append('无法复算。'+s['error'])
+            for x,d in s.get('range_changes',{}).items():
+                lines.append(f"{x} 的取值范围由 {fmt(d['primary'])} 变为 {fmt(d['alternative'])} {item['predictor_units'][x]}，要考虑覆盖范围变化。")
             if 'strata' in s: lines.append(f"复算后的层内相关为 {fmt(s['strata']['within']['r'])}。")
             for m in s.get('means',[]): lines.append(f"- {m['label']} 均值 {fmt(m['full'])} → {fmt(m['alternative'])}。")
             for c in s.get('comparisons',[]):

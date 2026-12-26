@@ -22,6 +22,7 @@ def flow_check(a,j,index):
     g=j.get('group')
     eligible=[v for v in eligible if not g or v[g] is None or v[g] in a['order']]
     need=[j['y']]+[j[k] for k in ('group','pair','x','strata') if j.get(k)]+j.get('predictors',[])
+    need.extend(k for k in j.get('cluster',[]) if k not in need)
     used={i for group in a['records'] for i in group}
     require(used.union(a['excluded'])=={r['_record'] for r in eligible},'Wrong population')
     require(set(a['filtered_out'])==set(index)-{r['_record'] for r in eligible},'Filter imbalance')
@@ -120,6 +121,26 @@ def verify(root):
         require(reconcile(raw,read(root/'mirror_snapshot.json'),p['fields'],p['key'])==match['comparison'],'Cross-source mismatch')
     if match['status'] in ('failed','mismatch'): require(r['status']=='partial','Unresolved secondary input')
     brief=read(root/'brief.json')
+    answers=read(root/'answers.json')
+    human=(root/'conclusions.md').read_text(encoding='utf8')
+    require(answers['case_id']==r['case_id'] and answers['status']==r['status'],'Answer status or case mismatch')
+    claim_index=[]
+    for i,a in enumerate(r['analyses']):
+        d=answers['questions'][a['id']]
+        require(d['answer'] in human,'Answer and summary text differ')
+        require(d['status']==a['status'] and d['n_rows']==a.get('n_used'),'Answer sample mismatch')
+        if 'figure' in a:
+            file=root/a['figure']
+            require(d['figure']=='run/'+a['figure'] and file.read_bytes()[:8]==b'\x89PNG\r\n\x1a\n','Missing or invalid PNG')
+        for key in ('tests','pairwise'):
+            for pos,t in enumerate(a.get(key,[])):
+                if t.get('error'): continue
+                claim=answers['claims'][len(claim_index)]
+                require(claim['source']==f'run/analysis.json#/analyses/{i}/{key}/{pos}','Wrong evidence location')
+                require(all(t[k]==claim[k] for k in ('test','measure','estimate','ci','statistic','df','p','p_adjusted','family_size')),'Claim numbers differ')
+                require(claim['group_sizes']==[len(grp) for label,grp in zip(a['order'],a['records']) if label in t.get('comparison',a['order'])],'Claim group sizes differ')
+                claim_index.append(claim)
+    require(claim_index==answers['claims']==[c for d in answers['questions'].values() for c in d['analyses']],'Missing or duplicate claim')
     require(brief['status']==r['status'] and brief['retained']==len(rows),'Summary mismatch')
     for item in read(root/'profile.json')['descriptives']:
         group=[x for x in rows if not item['group_by'] or x[item['group_by']]==item['level']]
@@ -134,6 +155,8 @@ def verify(root):
                 same(item['q1'],q[0]); same(item['q3'],q[2])
     require(audit['n_input']==sum(audit['actions'].values())==len(raw),'Row balance')
     index={d['_record']:d for d in rows}
+    from safeguards import crosscheck
+    crosscheck(r,p,index)
     require([a['id'] for a in r['analyses']]==[j['id'] for j in p['analyses']],'Wrong analysis plan')
     report=(root/'report.md').read_text(encoding='utf8')
     families=defaultdict(list)

@@ -51,9 +51,10 @@ def profile(rows,p,out,audit):
         tally=audit['field_counts'][k]
         n=audit['n_input']
         miss=sum(tally.get(x,0) for x in ('missing','null'))
-        invalid=n-miss-tally.get('ok',0)
+        pending=tally.get('unit_unresolved',0)
+        invalid=n-miss-tally.get('ok',0)-pending
         data_quality.append(dict(field=k,raw_n=n,missing=miss,missing_rate=miss/n,invalid=invalid,invalid_rate=invalid/n,
-                       valid=tally.get('ok',0),status_counts=json.dumps(tally),rule=json.dumps(spec,ensure_ascii=False)))
+                       valid=tally.get('ok',0),unit_unresolved=pending,status_counts=json.dumps(tally),rule=json.dumps(spec,ensure_ascii=False)))
     table(out/'quality.csv',data_quality)
     return dict(raw_fields=data_quality,descriptives=overview,frequencies=counts)
 

@@ -18,7 +18,7 @@
 
 - reconciliation.json 中 primary_sql、mirror_sql 给出可执行 SQL、原生非空计数、去重计数及可用数值列的最小值、均值和最大值。SQL NULL 不等于文本缺失码。全是数值存储的列才对照均值，避免文本被 SQLite 隐式转成零。数值汇总用相对 1e−9、绝对 1e−10 容差核对。
 - comparison 按转换后行多重集比较。NULL、空白与声明的缺失码同类，域外数值按原因及转换数值比较。有效浮点值逐值精确比较，原始文本留在各自快照。left_only、right_only 给出从 1 开始的两侧未配上记录号，相同记录的多份副本只定位代表行。changed_unique_keys 仅在两侧同键各出现一次时指出错配列。marginal_excess 只用于诊断。
-- matched 只说明所选字段和重数相同。无副本为 single_source，差异为 mismatch，缺副本或查询错误为 failed。后两者将本次状态降为 partial。核对失败时保留主表和已完成的估计，不能声称双源一致。
+- matched 只说明所选字段和重数相同。无副本为 single_source，差异为 mismatch，缺副本或查询错误为 failed，字段单位未核实为 unresolved。后三者将本次状态降为 partial。核对失败时保留主表和已完成的估计，不能声称双源一致。
 
 ## 按分母阅读
 
@@ -40,4 +40,4 @@ ols 的 model 给出经典同方差整体 F、残差标准误、训练 MAE/RMSE 
 
 ## 结果绑定
 
-`case.py CASE DATA PLAN OUT [--mirror SECOND] [--bindings B]` 调用 run、verify 和可选的 deliver。先读 brief.json 的 checks，按稳定的分析 id 取数。绑定可以引用 /brief/checks/作业名/tests/0/estimate、/profile/descriptives/0/n、/run/analyses/0/records、/case/case_id。确认数组索引对应正确的指标。绑定检查仅覆盖支持的合同子集。引用、条件、自然语言和特定附件需额外验证。使用 run/code 中同版脚本复核旧结果。
+`case.py CASE DATA PLAN OUT [--mirror SECOND] [--bindings B]` 调用 run、verify 和可选的 deliver。先读 answers.json 的 questions 和 brief.json 的 checks，按稳定的分析 id 取数。绑定可以引用 /brief/checks/作业名/tests/0/estimate、/profile/descriptives/0/n、/run/analyses/0/records、/case/case_id。确认数组索引对应正确的指标。绑定检查仅覆盖支持的合同子集。引用、条件、自然语言和特定附件需额外验证。使用 run/code 中同版脚本复核旧结果。
