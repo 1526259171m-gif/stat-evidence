@@ -84,7 +84,7 @@ def deliver(case,folder,binding,result,write=False):
     spec=load(binding)
     run=verify(folder)
     require(run['case_id']==doc['case_id'],'Wrong case')
-    expected=project(spec['template'],dict(run=run,case=doc))
+    expected=project(spec['template'],dict(run=run,case=doc,brief=load(folder/'brief.json'),profile=load(folder/'profile.json')))
     require(expected['case_id']==doc['case_id'],'Missing or wrong case_id')
     if run['status']!='ok':
         require(str(expected.get('status','')).strip().lower() not in ('ok','success','complete','completed'),'Do not claim success on partial data')
@@ -93,7 +93,7 @@ def deliver(case,folder,binding,result,write=False):
     if isinstance(contract,list):
         for k in contract:
             if isinstance(k,str): require(k in expected,'Missing '+k)
-    for ptr in spec['required_pointers']:
+    for ptr in spec.get('required_pointers',[]):
         get(expected,ptr)
     for ptr in spec.get('artifacts',[]):
         rel=get(expected,ptr)

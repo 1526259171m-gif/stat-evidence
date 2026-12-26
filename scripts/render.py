@@ -30,7 +30,21 @@ def plot(path,view,j,a):
             fig.savefig(path,dpi=160)
             return
         if mode in ('xy','ols'):
-            ax.scatter(xs,labels,s=17,color=blue,alpha=.62,edgecolors='none')
+            if mode=='xy' and 'partition' in a and len(a['partition']['groups'])<=8:
+                z=a['partition']
+                for gp in z['groups']:
+                    ids=set(gp['records'])
+                    mask=np.array([i in ids for i in a['records'][0]])
+                    line=ax.scatter(xs[mask],labels[mask],s=19,alpha=.65,edgecolors='none',
+                                    label=f"{gp['level']}  n={gp['n']}")
+                    grid=np.array([min(xs[mask]),max(xs[mask])])
+                    if gp['slope'] is not None:
+                        ax.plot(grid,gp['my']+gp['slope']*(grid-gp['mx']),color=line.get_facecolor()[0],lw=1.7)
+                total=z['pooled']
+                grid=np.array([min(xs),max(xs)])
+                ax.plot(grid,total['my']+total['slope']*(grid-total['mx']),ls='--',color=ink,lw=1.4,label='Pooled OLS')
+                ax.legend(fontsize=7,ncol=2,frameon=False)
+            else: ax.scatter(xs,labels,s=17,color=blue,alpha=.62,edgecolors='none')
             if mode=='ols': ax.axhline(0,ls='--',color=orange,lw=1)
             ax.set_xlabel('Fitted ('+a['unit']+')' if mode=='ols' else j['x']+' ('+a['predictor_units'][j['x']]+')')
             sample=labels
@@ -109,6 +123,8 @@ def explain(t,a,j,alpha):
         l,h=t['comparison']
         if estimate: note+=f" {l} 组样本均值比 {h} 组{'高' if estimate>0 else '低'} {fmt(abs(estimate))}{unit}。"
     if t['test'] in ('mannwhitney','kruskal'): note+=' 组间形状不同会影响秩检验，不能直接解读为中位数差。'
+    if t['test'] in ('pearson','spearman'):
+        note+=f" 在纳入样本中，{j['x']} 与 {j['y']} 的{'线性' if t['test']=='pearson' else '单调'}关联估计为{('正' if estimate>0 else '负') if estimate else '零'}。"
     if t['test'] in ('pearson','spearman','OLS HC3'): note+=' 关联可能受混杂、非线性和影响点影响。'
     return note
 
@@ -118,12 +134,23 @@ def report(r,p):
            f"读取 {a['n_input']} 条，按键处理后保留 {a['n_retained']} 条。处置 {a['actions']}。",
            '详见 source.json、plan.json、cells.csv、rows.csv 和 audit.json。分析分母按问题分别计算。',
            '','## 字段核对','']
-    for k,v in a['field_counts'].items(): lines.append(f"- {k} ({p['fields'][k].get('unit',p['fields'][k]['type'])}) · {v}")
+    match=r['reconciliation']
+    lines.append(f"原始全行相同的额外记录有 {a['exact_extra_rows']} 条，按 {p['duplicates']} 处理。相同测量不一定来自同一个对象。")
+    lines.append(f"数据库核对状态为 {match['status']}。{match['note']} 详见 reconciliation.json。")
+    if 'comparison' in match:
+        c=match['comparison']
+        lines.append(f"原表 {c['left_n']} 行，副本 {c['right_n']} 行，匹配 {c['matched']} 行，两侧独有 {len(c['left_only'])} 和 {len(c['right_only'])} 行。")
+    if match.get('error'): lines.append('核对失败。'+match['error'])
+    lines.extend(['','| 字段 | 单位或类型 | 有效 | 缺失 | 缺失率 | 无效 |','|---|---|---:|---:|---:|---:|'])
+    for k,v in a['field_counts'].items():
+        miss=v.get('missing',0)+v.get('null',0)
+        lines.append(f"| {k} | {p['fields'][k].get('unit',p['fields'][k]['type'])} | {v.get('ok',0)} | {miss} | {miss/a['n_input']:.2%} | {a['n_input']-miss-v.get('ok',0)} |")
+    lines.extend(['','以上按原始行计，见 quality.csv。键审核后的分布、频数和围栏外取值见 descriptives.csv、frequencies.csv 和 outliers.csv。', ''])
     for item in r['analyses']:
         lines.extend(['',f"## {item['id']} · {item['status']}",'',item.get('rationale','')])
         if item.get('error'): lines.append(item['error'])
         if 'n_used' in item:
-            lines.append(f"符合条件 {item['n_eligible']} 行，实际使用 {item['n_used']} 行。记录号见 analysis.json。")
+            lines.append(f"筛选范围外 {len(item['filtered_out'])} 行，符合条件 {item['n_eligible']} 行，实际使用 {item['n_used']} 行。记录号见 analysis.json。")
         if item.get('conflict_records'): lines.append(f"同一对象在同一条件下记录不唯一，需核对原始记录 {item['conflict_records']}。")
         if item.get('flow'):
             lines.extend(['','| 组别 | 符合条件 | 结局缺失或无效 | 缺失率 | 任一必需字段不全 | 无配对 | 纳入 |',
@@ -148,7 +175,21 @@ def report(r,p):
         if 'sensitivity_only' in item:
             d=item['sensitivity_only']
             lines.append(f"- 全样本均值差 {fmt(d['full_mean_difference'])}。仅作敏感性核查，移除标记后余 {d['remaining']}，均值差 {fmt(d['mean_difference_without_flags'])}。")
-        if 'model' in item: lines.append(f"R² {fmt(item['model']['r2'])}，调整 R² {fmt(item['model']['adjusted_r2'])}。")
+        if 'partition' in item:
+            z=item['partition']
+            lines.extend(['','### 分层复核','',z['interpretation'],'',
+                f"中心化交叉乘积总和 {fmt(z['pooled']['xy'])}，层内 {fmt(z['within']['xy'])}，层间 {fmt(z['between_xy'])}。层内残差相关的 Fisher 近似逐项区间为 {fmt(z['within']['ci'])}，要求层内相关结构相近。"])
+            for g in z['groups']: lines.append(f"- {g['level']} · n={g['n']}，r={fmt(g['r'])}，逐项区间 {fmt(g['ci'])}。")
+            gap=z['within_minus_pooled']
+            if gap is not None:
+                lines.append(f"层内残差相关减合并相关为 {fmt(gap['estimate'])}，在每层固定人数并按观测对重抽样，{100*(1-r['alpha']):g}% 百分位区间为 {fmt(gap['ci'])}，有效 {gap['valid']}/{gap['replicates']} 次。此区间以当前分层构成为条件。")
+        if 'model' in item:
+            m=item['model']; f=m['classical_F']; bp=m['koenker_bp']
+            lines.append(f"截距 {fmt(item['intercept']['estimate'])} {item['unit']}，R² {fmt(m['r2'])}，调整 R² {fmt(m['adjusted_r2'])}。训练集 RMSE {fmt(m['rmse'])} {item['unit']}，不代表新样本误差。")
+            lines.append(f"同方差假设下整体 F {fmt(f['statistic'])}，df {fmt(f['df'])}，原始 p {fmt(f['p'])}。斜率用 HC3 近似推断。")
+            if bp: lines.append(f"Koenker 异方差检验 LM {fmt(bp['LM'])}，df {bp['df']}，p {fmt(bp['p'])}。")
+            lines.append('方差膨胀因子 '+', '.join(k+' '+fmt(v) for k,v in m['vif'].items())+f"。Cook 距离超过 4/n 的记录有 {len(m['influential_records'])} 条，高杠杆候选 {len(m['high_leverage_records'])} 条，见 diagnostics.csv。")
+            lines.append('稳健标准误不能修复非线性或组内依赖。先核对残差图、取值支持范围与独立单位，再解释斜率。')
         for v in item.get('tests',[])+item.get('pairwise',[]): lines.extend(['',v['interpretation']])
         if item.get('scenarios'):
             lines.extend(['','### 敏感性复算','','以下变更仅用于核查，不改变主分析。原始记录号和两次区间见 analysis.json 的 scenarios。'])
@@ -157,6 +198,7 @@ def report(r,p):
             lines.append(f"\n{rule}，本项 {s['n_full']} → {s['n_remaining']} 行。")
             if s.get('family_only'): lines.append('本项数据未变，变化来自同族其他检验的校正。')
             if 'error' in s: lines.append('无法复算。'+s['error'])
+            if 'strata' in s: lines.append(f"复算后的层内相关为 {fmt(s['strata']['within']['r'])}。")
             for m in s.get('means',[]): lines.append(f"- {m['label']} 均值 {fmt(m['full'])} → {fmt(m['alternative'])}。")
             for c in s.get('comparisons',[]):
                 label=fmt(c['label'])

@@ -42,6 +42,15 @@ def records(path, opt, inspect=False):
             con.execute('PRAGMA query_only=ON')
             con.execute('PRAGMA trusted_schema=OFF')
             meta['tables']=schema(con)
+            meta['database']={}
+            for name,kind in con.execute("SELECT name,type FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name"):
+                obj=identifier(name)
+                info=dict(kind=kind,foreign_keys=[dict(zip(['id','seq','table','from','to','on_update','on_delete','match'],r))
+                                                  for r in con.execute('PRAGMA foreign_key_list('+obj+')')])
+                if kind=='table':
+                    try: info['n']=con.execute('SELECT count(*) FROM '+obj).fetchone()[0]
+                    except sqlite3.Error as exc: info['count_error']=str(exc)
+                meta['database'][name]=info
             meta['sqlite_version']=sqlite3.sqlite_version
             if inspect and not (opt.get('table') or opt.get('query')): return meta,[]
             sql=opt.get('query')
@@ -56,6 +65,8 @@ def records(path, opt, inspect=False):
             cur=con.execute(sql,meta['parameters'])
             cols=[c[0] for c in cur.description]
             data=cur.fetchall()
+            meta['observed_types']={c:dict(Counter(type(row[i]).__name__ for row in data)) for i,c in enumerate(cols)}
+            meta['query_nulls']={c:sum(row[i] is None for row in data) for i,c in enumerate(cols)}
         finally: con.close()
     elif ext=='.xls':
         import xlrd
@@ -91,6 +102,13 @@ def records(path, opt, inspect=False):
             it=csv.reader(f,delimiter=meta['delimiter'],strict=True)
             if 'headers' in opt: cols=opt['headers']
             else: cols=next(it,[])
+            meta['header_mode']='explicit' if 'headers' in opt else 'first_record'
+            if 'headers' not in opt:
+                def numeric(s):
+                    try: return math.isfinite(float(s))
+                    except ValueError: return False
+                if cols and sum(numeric(s) for s in cols)>=len(cols)/2:
+                    meta['header_warning']='First row looks numeric. Confirm column labels or use source.headers to avoid losing observation 1.'
             lines=list(it)
             meta['blank_records_skipped']=[i for i,r in enumerate(lines,1) if not r]
             data=[r for r in lines if r]

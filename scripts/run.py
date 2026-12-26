@@ -1,4 +1,6 @@
-"""python run.py inspect DATA [PLAN] | run DATA PLAN NEW_DIR | compare DATA PLAN DATA PLAN"""
+"""python run.py inspect DATA [PLAN] | run DATA PLAN NEW_DIR [MIRROR] | compare DATA PLAN DATA PLAN
+For headerless text inspect with PLAN containing {"source":{"headers":["column1","column2"]}}.
+For a mirror use mirror_source in PLAN. Use case.py to build and verify a case package."""
 import sys, shutil, re, platform, json, warnings, importlib.metadata
 from pathlib import Path
 from collections import Counter,defaultdict
@@ -14,10 +16,15 @@ def comparison(a,b):
     return dict(left=len(a),right=len(b),only_left=sum((s-t).values()),only_right=sum((t-s).values()),
                 same_multiset=s==t,rule='Column names and string values, null distinct, retain multiplicities')
 
-def run(src,plan,out):
+def run(src,plan,out,mirror_path=None):
     out.mkdir(parents=True,exist_ok=False)
-    p=read(plan)
+    p={}
     try:
+        p=read(plan)
+        if not isinstance(p,dict):
+            p={}
+            raise ValueError('Plan must be a JSON object')
+        from ledger import mirror_review
         case=p['case_id']
         alpha=p.get('alpha',.05)
         seed=p.get('seed',202612)
@@ -31,12 +38,22 @@ def run(src,plan,out):
         meta,raw=records(src,p.get('source',{}))
         dump(out/'source.json',meta)
         dump(out/'snapshot.json',raw)
+        matching=mirror_review(out,src,meta,raw,p,(mirror_path,p.get('mirror_source',{})) if mirror_path else None)
+        if p.get('mirror_source') is not None and not mirror_path:
+            matching.update(status='failed',note='Expected secondary file missing. Rerun with MIRROR_PATH.')
+            dump(out/'reconciliation.json',matching)
         rows,audit=clean(raw,p,out)
+        audit['exact_extra_rows']=len(raw)-len(set(tuple(r.values()) for r in raw))
+        dump(out/'audit.json',audit)
         r=dict(case_id=case,status='partial',source=meta,alpha=alpha,seed=seed,audit=audit,analyses=[])
         dump(out/'analysis.json',r)
         from analysis import analyse,adjust,np
         from robustness import evaluate,export,stream
         from render import plot,explain,report
+        from evidence import profile,make_brief
+        stats=profile(rows,p,out,audit)
+        dump(out/'profile.json',stats)
+        r['reconciliation']=matching
         families=defaultdict(list)
         for j in jobs:
             a=dict(id=j['id'],status='ok',alerts=[],tests=[])
@@ -78,33 +95,39 @@ def run(src,plan,out):
         for j,a in zip(jobs,r['analyses']):
             for t in a['tests']+a.get('pairwise',[]):
                 t['interpretation']=explain(t,a,j,alpha)
-        r['status']='ok' if all(a['status']=='ok' for a in r['analyses']) else 'partial'
+        r['status']='ok' if matching['status'] not in ('failed','mismatch') and all(a['status']=='ok' for a in r['analyses']) else 'partial'
+        make_brief(r,p,out,stats,matching)
         dump(out/'analysis.json',r)
         (out/'report.md').write_text(report(r,p),encoding='utf8')
         code=out/'code'
         code.mkdir()
-        for f in ('run.py','analysis.py','source.py','infer.py','render.py','verify.py','robustness.py'):
+        for f in ('run.py','analysis.py','source.py','infer.py','render.py','verify.py','robustness.py','context.py','ledger.py','evidence.py','deliver.py','case.py'):
             shutil.copyfile(Path(__file__).with_name(f),code/f)
         packages={}
         for k in ('numpy','scipy','matplotlib','openpyxl','xlrd'):
             try: packages[k]=importlib.metadata.version(k)
             except importlib.metadata.PackageNotFoundError: pass
         (out/'requirements.txt').write_text(''.join(f'{k}=={v}\n' for k,v in packages.items()),encoding='utf8')
-        (out/'replay.md').write_text('Run from this folder. Use the original input matching source.json.\n\n'
-            '    python -B code/run.py run ORIGINAL_PATH plan.json ../replay\n'
+        again=' MIRROR_PATH' if mirror_path else ''
+        (out/'replay.md').write_text('Run from this folder. Use the original input matching source.json. If present, MIRROR_PATH must match mirror_source.json.\n\n'
+            f'    python -B code/run.py run ORIGINAL_PATH plan.json ../replay{again}\n'
             '    python -B code/verify.py . ../replay\n\n'
             'snapshot.json contains the original selected records in query order. Compare the input hash before reusing the plan.\n',encoding='utf8')
         hashes={f.relative_to(out).as_posix():digest(f) for f in sorted(out.rglob('*')) if f.is_file()}
-        dump(out/'manifest.json',dict(version='2.0',python=platform.python_version(),packages=packages,
+        dump(out/'manifest.json',dict(version='4.0',python=platform.python_version(),packages=packages,
              seed=seed,sha256=hashes,input_sha256=meta['sha256'],status=r['status']))
-        print(json.dumps(dict(case_id=case,status=r['status'],retained=len(rows),
+        print(json.dumps(dict(case_id=case,status=r['status'],retained=len(rows),database=matching['status'],
               issues=[(a['id'],a.get('error',a['alerts'])) for a in r['analyses'] if a['status']!='ok']),ensure_ascii=False))
         return 0 if r['status']=='ok' else 2
     except Exception as e:
-        dump(out/'failure.json',dict(case_id=p.get('case_id'),status='failed',error=type(e).__name__+': '+str(e)))
+        dump(out/'failure.json',dict(case_id=p.get('case_id'),status='failed',error=type(e).__name__+': '+str(e),
+             recovery='Check the source path, SQL or column names, field dictionary, plan, environment and available snapshots. Retry in a new directory.'))
         raise
 
 if __name__=='__main__':
+    if len(sys.argv)<2 or '--help' in sys.argv or '-h' in sys.argv:
+        print(__doc__)
+        sys.exit(0)
     cmd,*args=sys.argv[1:]
     if cmd=='inspect':
         opt=read(args[1]).get('source',{}) if len(args)>1 else {}

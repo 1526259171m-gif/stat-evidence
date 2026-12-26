@@ -21,9 +21,10 @@ def flow_check(a,j,index):
     eligible=[v for v in index.values() if all(v[k] in choices for k,choices in j.get('where',{}).items())]
     g=j.get('group')
     eligible=[v for v in eligible if not g or v[g] is None or v[g] in a['order']]
-    need=[j['y']]+[j[k] for k in ('group','pair','x') if j.get(k)]+j.get('predictors',[])
+    need=[j['y']]+[j[k] for k in ('group','pair','x','strata') if j.get(k)]+j.get('predictors',[])
     used={i for group in a['records'] for i in group}
     require(used.union(a['excluded'])=={r['_record'] for r in eligible},'Wrong population')
+    require(set(a['filtered_out'])==set(index)-{r['_record'] for r in eligible},'Filter imbalance')
     require(sum(d['eligible'] for d in a['flow'])==len(eligible),'Incorrect eligibility')
     for d in a['flow']:
         block=[r for r in eligible if not g or r[g]==d['level']]
@@ -70,6 +71,20 @@ def numeric_check(t,j,a,index):
         x=[index[i][j['x']] for i in a['records'][0]]
         ref=(stats.pearsonr if kind=='pearson' else stats.spearmanr)(x,xs[0])
     elif kind=='OLS HC3':
+        cols=j['predictors']
+        X=np.array([[1]+[index[i][c] for c in cols] for i in a['records'][0]])
+        q,tri=np.linalg.qr(X,mode='reduced')
+        b=np.linalg.solve(tri,q.T@xs[0])
+        h=(q*q).sum(1)
+        e=xs[0]-X@b
+        inv=np.linalg.solve(tri,np.eye(len(b)))
+        bread=inv@inv.T
+        meat=X.T@(((e/(1-h))**2)[:,None]*X)
+        pos=1+cols.index(t['parameter'])
+        same(b[pos],t['estimate'])
+        same(np.sqrt((bread@meat@bread)[pos,pos]),t['se'])
+        same(1-(e@e)/((xs[0]-xs[0].mean())**2).sum(),a['model']['r2'])
+        same(h.sum(),len(b))
         same(t['estimate']/t['se'],t['statistic'])
         same(2*stats.t.sf(abs(t['statistic']),t['df']),t['p'])
         return
@@ -96,13 +111,34 @@ def verify(root):
         rows,audit=clean(raw,p,Path(folder))
         for f in ('rows.csv','clean.csv','cells.csv'):
             require(digest(Path(folder)/f)==digest(root/f),'Snapshot mismatch: '+f)
+    audit['exact_extra_rows']=len(raw)-len(set(tuple(row.values()) for row in raw))
     require(audit==r['audit']==read(root/'audit.json'),'Audit mismatch')
+    match=read(root/'reconciliation.json')
+    require(match==r['reconciliation'],'Mirror record changed')
+    if 'comparison' in match:
+        from ledger import reconcile
+        require(reconcile(raw,read(root/'mirror_snapshot.json'),p['fields'],p['key'])==match['comparison'],'Cross-source mismatch')
+    if match['status'] in ('failed','mismatch'): require(r['status']=='partial','Unresolved secondary input')
+    brief=read(root/'brief.json')
+    require(brief['status']==r['status'] and brief['retained']==len(rows),'Summary mismatch')
+    for item in read(root/'profile.json')['descriptives']:
+        group=[x for x in rows if not item['group_by'] or x[item['group_by']]==item['level']]
+        vals=[x[item['field']] for x in group if x[item['field']] is not None]
+        require(item['n']==len(vals) and item['unavailable']==len(group)-len(vals),'Profile denominator')
+        if vals and item['type']=='number':
+            same(item['mean'],statistics.mean(vals))
+            same(item['median'],statistics.median(vals))
+            if len(vals)>1:
+                same(item['sd'],statistics.stdev(vals))
+                q=statistics.quantiles(vals,n=4,method='inclusive')
+                same(item['q1'],q[0]); same(item['q3'],q[2])
     require(audit['n_input']==sum(audit['actions'].values())==len(raw),'Row balance')
     index={d['_record']:d for d in rows}
     require([a['id'] for a in r['analyses']]==[j['id'] for j in p['analyses']],'Wrong analysis plan')
     report=(root/'report.md').read_text(encoding='utf8')
     families=defaultdict(list)
     for a,j in zip(r['analyses'],p['analyses']):
+        require(brief['checks'][a['id']]['tests']==a['tests'],'Summary estimate mismatch')
         if j['method'] not in ('describe','frequency'):
             families[a['family']].extend(a['tests'] or [{}]*max(1,len(j.get('predictors',[]))))
         family_check(a.get('pairwise',[]),j.get('post_adjust','holm'))
@@ -145,6 +181,17 @@ def verify(root):
             require(t['interpretation'] in report,'Text mismatch')
             if t.get('error'): continue
             numeric_check(t,j,a,index)
+            if 'partition' in a:
+                import numpy as np
+                z=a['partition']
+                values=np.array([[index[i][j['x']],index[i][j['y']]] for i in used])
+                matrix=np.array([[float(index[i][z['field']]==s['level']) for s in z['groups']] for i in used])
+                e=values-matrix@np.linalg.lstsq(matrix,values,rcond=None)[0]
+                same(z['pooled']['r'],t['estimate'])
+                if z['within']['r'] is not None: same(np.corrcoef(e.T)[0,1],z['within']['r'])
+                if z['within_minus_pooled'] is not None:
+                    same(z['within_minus_pooled']['estimate'],z['within']['r']-t['estimate'])
+                require(sum(s['n'] for s in z['groups'])==len(used),'Unbalanced strata')
             require(0<=t['p']<=t['p_adjusted']+1e-15 and t['p_adjusted']<=1,'Invalid p')
             if t['measure']=='mean difference':
                 first,second=t['comparison']

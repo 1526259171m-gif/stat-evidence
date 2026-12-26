@@ -86,6 +86,8 @@ def evaluate(rows,raw,p,r):
                     raise ValueError('Population or hypothesis count changed unexpectedly')
                 json.dumps(b,allow_nan=False,default=lambda x:x.tolist())
                 info['alerts']=b['alerts']
+                if 'partition' in a and 'partition' in b:
+                    info['strata']={k:b['partition'][k] for k in ('within','within_minus_pooled','reversal')}
                 family.extend(b['tests'])
                 fitted.append((a,b,info))
             except Exception as e:

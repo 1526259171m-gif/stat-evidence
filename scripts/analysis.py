@@ -1,5 +1,6 @@
 from collections import Counter
 from infer import *
+from context import partition,linear_checks
 
 def regression(data,names,alpha):
     y=data[:,-1]
@@ -28,7 +29,8 @@ def regression(data,names,alpha):
     return terms,dict(r2=r2,adjusted_r2=1-(1-r2)*(n-1)/df,rmse=np.sqrt(sse/n),n=n,
            condition_number=np.linalg.cond(X),max_leverage=leverage.max(),
            residuals=describe(res,alpha),fitted=X@b,residual=res,
-           cooks_D=res**2/(k*sse/df)*leverage/(1-leverage)**2)
+           cooks_D=res**2/(k*sse/df)*leverage/(1-leverage)**2,
+           **linear_checks(X,y,res,leverage,names))
 
 def analyse(rows,p,j,alpha,rng,out):
     kind=j['method']; y=j['y']; g=j.get('group')
@@ -39,6 +41,10 @@ def analyse(rows,p,j,alpha,rng,out):
     xy=kind in ('pearson','spearman','categorical')
     check(xy==('x' in j),'Specify x only for correlation or categorical association')
     need=[y]+([g] if g else [])+([pair] if pair else [])+([j['x']] if xy else [])+pred
+    if 'strata' in j:
+        check(kind=='pearson' and fields[j['strata']]['type'] in ('category','number'),
+              'Use strata with Pearson and verified discrete levels')
+        need.append(j['strata'])
     check(len(need)==len(set(need)),'Repeated variable roles')
     check(paired==bool(pair),'Match a paired method to an explicit pair key')
     check(not (g and (xy or pred)),'Use an explicit stratum for a conditional model')
@@ -58,10 +64,10 @@ def analyse(rows,p,j,alpha,rng,out):
     check(isinstance(order,list) and order and len(order)==len(set(order)),'Specify unique levels in the intended order')
     subset=[r for r in subset if not g or r[g] is None or r[g] in order]
     check(subset,'No eligible records in stratum')
-    out.update(method=kind,y=y,unit=fields[y].get('unit','category'),group=g,order=order,
+    out.update(method=kind,y=y,unit=str(fields[y].get('unit','category')),group=g,order=order,
                n_eligible=len(subset),missing={k:sum(r[k] is None for r in subset) for k in need},
                rationale=j['why'],alerts=[],tests=[],summary={},alpha=alpha,
-               predictor_units={k:fields[k].get('unit','') for k in pred+([j['x']] if xy else [])})
+               predictor_units={k:str(fields[k].get('unit','')) for k in pred+([j['x']] if xy else [])})
     alerts=out['alerts']
     if paired:
         check(len(order)==2,'Need exactly two conditions')
@@ -82,6 +88,8 @@ def analyse(rows,p,j,alpha,rng,out):
     ids={r['_record'] for r in retained}
     out.update(n_used=len(retained),records=[[r['_record'] for r in grp] for grp in groups],
                excluded=[r['_record'] for r in subset if r['_record'] not in ids])
+    subset_ids={r['_record'] for r in subset}
+    out['filtered_out']=[r['_record'] for r in rows if r['_record'] not in subset_ids]
     out['flow']=[]
     for level in order+([None] if g and out['missing'][g] else []):
         block=[r for r in subset if not g or r[g]==level]
@@ -133,10 +141,22 @@ def analyse(rows,p,j,alpha,rng,out):
             terms,model=regression(data,cols,alpha)
             model['influential_records']=[i for i,d in zip(out['records'][0],model['cooks_D']) if d>4/len(data)]
             model['cook_threshold']=4/len(data)
+            model['high_leverage_records']=[i for i,h in zip(out['records'][0],model['leverage']) if h>model['leverage_screen']]
+            if model['koenker_bp'] and model['koenker_bp']['p']<alpha: alerts.append('Residual variance may vary. HC3 changes uncertainty, not the mean model.')
+            if any(v is None or v>5 for v in model['vif'].values()): alerts.append('Inspect correlated predictors and coefficient stability. VIF > 5 is a screen only.')
+            if model['residuals']['shapiro'] and model['residuals']['shapiro']['p']<alpha: alerts.append('Review residual Q-Q plot. Normal-error assumption questionable.')
             out.update(tests=terms[1:],intercept=terms[0],model=model)
             if model['condition_number']>1000: alerts.append('Check scaling and collinearity')
             return ('ols',model['fitted'],model['residual'])
         out['tests']=[association(data[:,0],data[:,1],kind,alpha,rng)]
+        if 'strata' in j:
+            try:
+                out['partition']=partition(retained,j,alpha,rng)
+                if out['partition']['within']['r'] is None: raise ValueError('No usable within-stratum variation')
+                if out['partition']['reversal']: alerts.append(out['partition']['interpretation'])
+            except ValueError as exc:
+                alerts.append(str(exc))
+                out['status']='partial'
         return ('xy',data[:,0],data[:,1])
     if paired:
         check(len(xs[0])>=1,'No complete pairs')

@@ -1,79 +1,71 @@
 ---
 name: stat-evidence
-description: 对科研表格和 SQLite 数据执行统计分析与结果解读。用于核实样本和单位、处理缺失与重复、计算描述统计、分组或配对检验、相关与回归、效应量和区间，交付可复跑的图表、证据及指定结构的结果。需实际观测或可核验的汇总量。
+description: 从科研表格或 SQLite 的实测记录完成统计分析与结果解读。核对原始行、字段单位和数据库副本，做描述统计、组间或配对检验、效应量、区间、分层相关及回归，生成可复跑图表、结论与证据。适合有明确问题和可核验输入的科研数据。
 ---
 
-# Stat Evidence 2.1 · 统计分析与结果解读
+# Stat Evidence 4.0
 
-先确定要估计的量、独立单位、比较方向和合法分母。一个问题对应一条记录，包含取样规则、实际 n、方法依据、数值、区间、异常、证据和结论。按原工单逐项交付。运行脚本只完成其中的计算部分。
+先回答工单实际问题。让每个结论都能追溯到取数、样本、计算和区间。脚本从实际文件计算，示例只说明接口。不得假定数据、字段、方法、结论或预装环境。
 
-## 0　七类情形逐项覆盖
+## 先读再跑
 
-每个案例都要明确交代这七项，缺一不可，并落到可复核的文件或字段。
-
-| 情形 | 处理与证据 | 禁止 |
-|---|---|---|
-| 缺失值 | 按字段报缺失数与比例，区分机制与分母，落在 `cells.csv`/`flow.csv`；配对只取完整对 | 当作 0 参与计算；静默整行删除而不报删了多少 |
-| 异常值 | 保留真实极端观测入主分析，用域值/IQR 标记为 `scenarios` 复算，报方向与幅度变化 | 无依据删除以凑显著性 |
-| 重复记录 | 先核对唯一键与来源证据，`collapse_*` 只合并在组内整行相同者；无键则保留并说明按行分析限制 | 把相同值一律当同一对象 |
-| 统计假设 | 先看分布、独立性与设计；报告 Shapiro–Wilk、Levene、残差 Q-Q 的数值与限制；方法与设计匹配 | 用正态性 p 值机械决定研究问题；三组塞进 t 检验；按 p 值换方法 |
-| 图表选择 | 分布用直方/箱线/QQ，关系用散点，分类用频数；图上标单位、n、区间含义 | 把类别不连续编码为数轴 |
-| 代码运行 | 固定依赖版本与随机种子，记录输入哈希，保存 `code/` 与复跑命令，SQL/独立公式抽组复算 | 换环境因包版本不同而静默变数 |
-| 数据库字段 | 读 SQLite 模式，核对单位、类型、主外键、查询前后行数与未匹配键；文件与库逐值比对 | 混淆 μg/mg 或字符串/数值而不交代 |
-
-涉及主观判断时写清参考答案、来源定位、可接受范围与不确定性。字段口径不明时标注假设并列为待确认项，不硬算。
-
-## 1　先读案例，建立交付清单
-
-在 Harbor 中先读取 `/input/case.json`、实际的 `task.md`、`environment/resources.yaml`、字典、论文与原始表。根据实际文件位置调整路径。记录 `case_id`、来源版本、表和列、页码、单位、样本键、纳排条件、假设族、指定方法、精度、文件名和 `output_contract` 的每层字段。核对输入的真实行数、表头、首尾行和类别编码。遇到版本冲突，写明依据。不要用题目标签猜字段，不下载替代数据，不从示例推断答案。
-
-在 `/app/work` 写计划和适配代码，在 `/app/output` 尽早保存实际完成的部分。每项任务记下“工单原文 → 计算或判定规则 → 产物位置 → 核查结果”。先检查包，再跑主要问题，最后补充敏感性分析。平台限 64 次模型请求和 900 秒，按需批量执行，保留时间验证最终 JSON。
+1. 读 `/input/case.json`、实际 `task.md`、资源清单、字典、来源文件及数据库。逐字抄下 `case_id` 与 `output_contract` 的字段、嵌套、类型、格式、指定产物和每条任务。以真实原件优先，标出页表、来源路径、字段和冲突。查看原文件头尾、缺失码、精度和分组。别把首条无表头数据当列名。无第二来源就报告范围，不自行下载替代品。
+2. 在 Harbor 令 `S=/skills/weekly-skill`、`W=/app/work`、`O=/app/output`。本地将 S 改成 Skill 根目录。写入 W 和 O，保持输入只读。以下命令中的 DATA、DB 用真实路径。先完成主要计算，给附加分析、解释和合同核对留时间。平台预算为 64 次请求、900 秒。
 
 ```sh
 S=/skills/weekly-skill
 W=/app/work
 O=/app/output
+C=/input/case.json
 mkdir -p "$W" "$O"
-python -B -c "import numpy,scipy,matplotlib; print(numpy.__version__,scipy.__version__,matplotlib.__version__)"
-python -B "$S/scripts/run.py" inspect "$DATA" > "$W/profile.json"
+python -B "$S/scripts/case.py" "$C"
+# 有表头的 CSV 或 TSV
+python -B "$S/scripts/run.py" inspect "$DATA" > "$W/input.json"
+# 无表头或非默认格式时改用下一行。先在 plan.json 填好 source.headers、delimiter 等
+python -B "$S/scripts/run.py" inspect "$DATA" "$W/plan.json" > "$W/input.json"
+# 有 SQLite 时先读表名、类型、主外键和行数
+python -B "$S/scripts/run.py" inspect "$DB" > "$W/schema.json"
 ```
 
-`DATA` 设为实际源文件。无表头、非默认分隔符或编码时先填计划里的 `source` 再检查。运行方式与最小示例见 [README.md](README.md)。接口、方法和故障处理见 [references/guide.md](references/guide.md)。
+3. 仿照 [plan.json](examples/plan.json) 写 `$W/plan.json`。先确定独立单位、比较方向、分析范围、目标量、假设族、缺失规则与来源。精简接口如下。具体语法见[方法表](references/guide.md)和[双源、分层复核](references/audit.md)。
 
-## 2　样本与方法先行
+| 计划字段 | 填写要点 |
+|---|---|
+| case_id, source_ref, independent_unit | 真实标识、证据定位、独立性依据及限制 |
+| source, mirror_source | CSV 有表头用 {}，无表头设 headers 数组。工作表用 sheet。SQLite 用 query 和 params，SELECT 列别名与字段对应，按稳定键排序。仅存在第二来源时填 mirror_source。 |
+| fields | 按原字典列出全部相关列，如 `{"g":{"type":"category"},"x":{"type":"number","unit":"cm","na":["NA"]}}`。类别码用字符串，数值需单位。未知单位先查证，能做的部分单独进行。 |
+| key, duplicates | 可信唯一键用字段数组，否则 [] 并 keep。按证据才用 collapse_key。缺键隔离，同键冲突查原件。相同观测与技术重复分开判断。 |
+| profile_by | 可选分层字段数组，自动形成全字段总体和各层描述、缺失率、频数及异常行表 |
+| analyses | 每项含 id、why、method、y。按实际设计加 group、order、pair、x 或 predictors。限制水平、过滤和派生变量都要给依据并留代码。 |
 
-按 [示例计划](examples/plan.json) 新建 `$W/plan.json`，全部替换为本案事实。写明 `source_ref`、`independent_unit`、字段类型、单位换算依据、合法范围、缺失码和主键。多个来源先读 SQLite 模式，列出主外键、SQL、过滤、连接前后行数和未匹配键。对同一数据的数据库与文件做逐值及重复次数核对。相同值可来自不同个体，须有来源证据才删除。若无可信键，保留并说明按行分析的限制，按要求比较去重前后结果。
+## 选对估计目标
 
-- 按指标列出总体及分组的有效 n、缺失数和比例、均值、样本 SD、中位数、Q1、Q3、IQR、范围与单位。分类字段报频数、比例及分母。用原始记录号定位缺失、异常和冲突。若工单要求全字段，批量生成 `describe` 作业。不要对 ID 或分类代码求均值。
-- 先画数据并检查分布、独立性、异常和设计。两独立组均值用 Welch，多组用 Welch ANOVA 加预设事后比较。配对按同一对象匹配，检查差值。检查组内或残差 Q-Q、Shapiro–Wilk 和中位数 Levene 的数值及限制。小样本偏态或离群时按目标做置换、稳健区间或秩敏感性分析。保留原定方法，无法成立时解释原因。限制和域值应来自材料。
-- 区别均值、分布、比例和关联。明确比较方向、备择、阈值、校正族与实际意义界值。默认双侧、95% 逐项区间和 Holm。计划调整按工单记录，不根据 p 值更换方法。类别不连续编码为数轴。相关回归核查散点、非线性、混杂、共线性、异方差和杠杆点。重复测量、批次聚类或指定模型需另写匹配设计的代码。
+- 先检查分布、单位、设计与独立性。均值差用 welch，多组用 welch_anova 加 `posthoc:true`。若指定经典 anova 或 student，报告等方差依据和偏离时的敏感性核查。组内 Shapiro、Q-Q、中位数 Levene 作为诊断，不按 p 值换假设。小样本有明显偏态时，分布比较可用 mannwhitney 或 kruskal，秩差不能直接当均值差。配对用 paired 或 wilcoxon 加 pair，检查差值分布和同人同条件重复。
+- 分类频数用 frequency，列联用 categorical。线性关联用 pearson，单调关系用 spearman。若有科学上合理的预先分层，可给 pearson 加 `"strata":"分层字段"`，同批完整记录分解组内和组间交叉乘积，检查合并方向能否代表组内方向。若主问题要求无条件全样本，另保留无 strata 的作业。
+- 多元线性回归用 ols 加 predictors。检查函数形式、残差、异方差、VIF、杠杆、Cook 距离、重复配方或批次。斜率默认 HC3，另列经典结果。非线性、聚类或外推问题要另做匹配设计的分析。相关不推出干预效果。
+- 默认双侧、95% 逐项区间、主检验按 family 做 Holm，各作业两两比较另成族。工单指定方法、精度、图、区间、校正范围优先。需要 Tukey、跨结局校正、置信带、特殊模型等时另写并交付实际执行的适配代码。不要按结果选族。
 
-## 3　运行、核对、解释
-
-先用 `describe` 或 `frequency` 检查关键字段，按字典指定每个水平和单位。材料同时含原表与 SQLite 时，分别固定字段映射与查询排序，用 `run.py compare` 保留逐值核对记录。案例指定的统计口径优先，不能用默认值替换指定检验、中心量、分位数算法或误差条。写计划前先读 [方法表](references/guide.md)。
+## 运行和读数
 
 ```sh
-python -B "$S/scripts/run.py" inspect "$DATA" "$W/plan.json" > "$W/selected.json"
-python -B "$S/scripts/run.py" run "$DATA" "$W/plan.json" "$O/run"
-python -B "$S/scripts/verify.py" "$O/run"
+python -B "$S/scripts/case.py" "$C" "$DATA" "$W/plan.json" "$O"
+# 同一张表另有数据库副本时，在上面命令末尾加 --mirror "$DB"
 ```
 
-按下列顺序读证据，最终按工单的顺序作答。
+命令自动生成并复核 `$O/run`。若已写好绑定可同时加 `--bindings "$W/bindings.json"` 直接交付。退出 2 表示部分结果，先看 review.json、run/brief.json 的 checks、reconciliation.json 和 failure.json（如有）。修复后用新目录，保留变更记录。缺包时使用现有科学库或可验证公式，保留源代码、版本及限制。缺材料、无法判断、实际执行失败分开写。
 
-1. 先看 `audit.json` 和 `flow.csv`。逐组用符合条件数减去字段不全和未配对数，核对纳入数。结局缺失已计入字段不全，配对检验用完整对数。若出现 conflict_records，回查相应记录，不能择一保留。
-2. 看 `effects.csv`、`report.md` 和每张图。核对变量方向、检验假设与诊断、效应单位、统计量、df、原始与校正 p、区间水平及算法。抽一组用 SQL 或独立公式复算。只在展示时舍入。
-3. 读 `analysis.json` 中的 scenarios。按 removed 回查原始记录，报告复算前后样本、估计、区间和校正 p。若方向、阈值判断或效应大小敏感，主动写入对应结论及其限制。即使检验判断没变，也要交代幅度变化。无依据时不删点，不选择更显著的结果。
-4. 用案例语言写清谁比谁、差多少、估计多精确、能支持什么、还缺什么。将分层缺失和模型适用范围联系到偏倚与替代解释。无显著差异不能证明等效，观测关联不能证明因果。
+1. 读 `brief.json` 和 `report.md`，回查 `quality.csv`、`descriptives.csv`、`flow.csv`。报告原始和各组有效 n，区分缺失、无效、重复、未配对、主动筛选。检查 `cells.csv`、`rows.csv` 与 `outliers.csv` 的记录号。对文件和库，查 SQL、字段单位、类型、重复次数、差异行。连接要另核查未匹配键和行数膨胀。
+2. 逐问题给出单位、方向、样本量、中心与离散、诊断数值、选择理由、统计量及 df、原始与校正 p、效应及区间算法。按 `effects.csv` 与 `analysis.json` 复核。检查分布图、散点图或残差图是否回答问题，有单位、n、组别和误差条说明。打开实际 PNG，检查标签。保留可编辑数据和绘图源码。
+3. 比较 scenarios 的原始和复算样本、范围、效应、区间及结论。真实极端值保留在主分析。说明方向、幅度和阈值是否改变。写出领域含义、潜在偏倚、替代解释与待确认项。没有实际意义界值就保留判断。不显著不等于等效，均值区间不代表个体范围。
 
-脚本未覆盖的任务应实际补算并保存额外源码、输入映射、随机种子、环境和证据。缺包时用可用库或经核验的独立公式，注明限制。按需交付查询结果、可编辑图表与真实渲染预览。图上标清单位、n 和区间含义，检查中文字体、截断、颜色和异常点。需在根路径输出的文件放到指定位置。
+## 交付原合同
 
-## 4　按原始合同交付
-
-以实际 `output_contract` 为准创建 `/app/output/result.json`。先逐字读 `case.json` 的 `output_contract`，列出 `required`、每个字段的类型/枚举/数值范围，再写 `$W/bindings.json`，三部分都要写：`required_pointers`（逐条人工确认的必需 JSON 指针）、`artifacts`（指向输出目录内真实附件文件的指针）、`template`（用 `{"$from":"/run/..."}` 从 `analysis.json` 取值、`/case/...` 从案例取值）。参考 [绑定示例](examples/bindings.json) 与 [方法表](references/guide.md) 末尾。保留真实 `case_id`、大小写、嵌套、类型、顺序要求和关键数值。固定文件、代码或结构要求超出工具时，手工写适配器并逐项验证，绝不以内部 `analysis.json` 代替原合同。
+原合同决定最终字段。若尚未写出 `$O/result.json`，参考[绑定示例](examples/bindings.json)，将实际字段逐项放在 template 中。例如 `{"$from":"/brief/checks/primary/tests/0/estimate"}` 取 id 为 primary 的估计。还可从 /run、/profile 和 /case 取原值。required_pointers 列必需路径，artifacts 列附件路径所在的 JSON 指针。
 
 ```sh
-python -B "$S/scripts/deliver.py" /input/case.json "$O/run" "$W/bindings.json" "$O/result.json" --build
-python -B "$S/scripts/deliver.py" /input/case.json "$O/run" "$W/bindings.json" "$O/result.json"
+cp "$W/bindings.json" "$O/bindings.json"
+python -B "$S/scripts/deliver.py" "$C" "$O/run" "$O/bindings.json" "$O/result.json" --build
+python -B "$S/scripts/deliver.py" "$C" "$O/run" "$O/bindings.json" "$O/result.json"
 ```
 
-将实际 bindings、适配代码和额外证据留在输出目录。检查最终文件能解析、数值无 NaN/Infinity、路径真实、报告数字和附件一致。内容包括主结果、来源定位、状态、不确定性、筛选变更及复跑命令。如果合同限制额外字段，把补充证据放在允许的附件中。材料缺失、信息不足、计算失败分别列明影响、可用部分与恢复办法。交付前按第 0 节清单和 [自查表](references/rubric.md) 逐项核对，包括文字规定。工具验证不覆盖全部科学判断。
+超出绑定器支持范围时直接写适配器与校验。最终结果必须含原 case_id 和全部合同字段。将实际答案、来源定位、可用状态、不确定性及修改记录放到规定位置。核对文件路径、类型、数值和文字要求。不能仅返回附件路径或内部摘要。交付所需脚本、环境、复算命令和证据，清除无关草稿。若合同限制附加文件，按要求整理。见[自查表](references/rubric.md)。

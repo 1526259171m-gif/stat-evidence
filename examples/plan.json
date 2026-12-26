@@ -69,5 +69,8 @@
       "family": "exploration",
       "title": "Exploratory comparison  /  all arms"
     }
+  ],
+  "profile_by": [
+    "arm"
   ]
 }
