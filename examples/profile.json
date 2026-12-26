@@ -1,0 +1,9 @@
+{
+  "case_id": "synthetic-demo",
+  "source_note": "examples/series.csv, synthetic measurements, one reading per batch and time",
+  "numeric": ["hour", "mass", "signal"],
+  "group": "batch",
+  "units": {"hour": "h", "mass": "g", "signal": "mV"},
+  "missing": ["", "NA"],
+  "matrix": {"title": "A   Measurements across batches", "labels": {"hour": "Elapsed time (h)", "mass": "Mass (g)", "signal": "Response (mV)"}}
+}

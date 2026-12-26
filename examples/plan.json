@@ -1,73 +1,15 @@
 {
-  "case_id": "demo-synthetic",
-  "source_ref": "synthetic.csv · artificial instrument readings, one row per sample. Negative reading invalid. NA indicates missing.",
-  "independent_unit": "sample id",
-  "key": [
-    "id"
-  ],
-  "duplicates": "collapse_key",
-  "fields": {
-    "id": {
-      "type": "id"
-    },
-    "arm": {
-      "type": "category",
-      "levels": [
-        "A",
-        "B",
-        "C"
-      ]
-    },
-    "reading": {
-      "type": "number",
-      "unit": "mg/L",
-      "na": [
-        "NA"
-      ],
-      "min": 0
-    },
-    "baseline": {
-      "type": "number",
-      "unit": "mg/L",
-      "min": 0
-    },
-    "day": {
-      "type": "date",
-      "format": "%Y-%m-%d"
-    }
-  },
-  "seed": 7331,
-  "alpha": 0.05,
-  "adjust": "holm",
-  "analyses": [
-    {
-      "id": "primary",
-      "method": "auto",
-      "target": "mean",
-      "y": "reading",
-      "group": "arm",
-      "order": [
-        "A",
-        "B"
-      ],
-      "why": "Preplanned A minus B mean difference under independent sampling and unrestricted variances.",
-      "margin": 2,
-      "title": "Primary comparison  /  A vs B"
-    },
-    {
-      "id": "all_groups",
-      "method": "kruskal",
-      "y": "reading",
-      "group": "arm",
-      "order": [
-        "A",
-        "B",
-        "C"
-      ],
-      "posthoc": true,
-      "why": "Exploratory rank comparison across all three arms. Small n limits the asymptotic test.",
-      "family": "exploration",
-      "title": "Exploratory comparison  /  all arms"
-    }
-  ]
+  "case_id": "demo-only",
+  "goal": "compare",
+  "id": "sample",
+  "group": "batch",
+  "group_label": "Batch",
+  "y": "signal",
+  "y_label": "Signal",
+  "y_unit": "mV",
+  "title": "Signal by batch",
+  "missing": ["", "NA"],
+  "source_note": "Synthetic example, assay.csv, signal column, mV",
+  "width_mm": 105,
+  "height_mm": 85
 }

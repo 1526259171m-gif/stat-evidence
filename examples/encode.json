@@ -1,0 +1,9 @@
+{
+ "case_id":"synthetic-only",
+ "title":"Mass and signal over time",
+ "source_note":"Synthetic example, series.csv, 3 trajectories",
+ "goal":"trend","x":"hour","x_label":"Elapsed time","x_unit":"h",
+ "group":"batch","id":"sample","labels":{"A":"Batch A","B":"Batch B","C":"Batch C"},
+ "measures":[{"field":"mass","label":"Mass","unit":"g"},{"field":"signal","label":"Signal","unit":"mV","scale":"log"}],
+ "facet":true,"width_mm":182,"height_mm":126
+}
